@@ -615,6 +615,7 @@ function onChatScroll() {
   const el = listRef.value;
   if (!el) return;
   showJump.value = el.scrollHeight - el.scrollTop - el.clientHeight > 200;
+  updateActiveTurn();
   // F-53：侧栏式触底不适用对话区；向上滚动到顶不自动翻页（显式按钮，避免锚定抖动）
 }
 function jumpToBottom() {
@@ -633,6 +634,60 @@ const visibleMessages = computed(() => {
   return all.length <= total ? all : all.slice(all.length - total);
 });
 const hiddenCount = computed(() => chat.messages.length - visibleMessages.value.length);
+const visibleTurns = computed(() =>
+  visibleMessages.value.flatMap((message, i) =>
+    message.role === 'user'
+      ? [{ index: i + hiddenCount.value, preview: message.content.slice(0, 80) }]
+      : [],
+  ),
+);
+const turnMarkers = ref<Array<{ index: number; top: number; preview: string }>>([]);
+const activeTurnIndex = ref<number | null>(null);
+const showTurnRail = ref(false);
+
+function updateActiveTurn() {
+  const container = listRef.value;
+  if (!container) return;
+  const rect = container.getBoundingClientRect();
+  let active: number | null = visibleTurns.value[0]?.index ?? null;
+  for (const turn of visibleTurns.value) {
+    const target = container.querySelector<HTMLElement>(`[data-message-index="${turn.index}"]`);
+    if (!target) continue;
+    if (target.getBoundingClientRect().top > rect.top + 32) break;
+    active = turn.index;
+  }
+  activeTurnIndex.value = active;
+}
+
+function syncTurnRail() {
+  const container = listRef.value;
+  if (!container) return;
+  const rect = container.getBoundingClientRect();
+  const scrollRange = Math.max(1, container.scrollHeight - container.clientHeight);
+  showTurnRail.value = visibleTurns.value.length > 1 && container.scrollHeight > container.clientHeight + 20;
+  turnMarkers.value = visibleTurns.value.flatMap((turn) => {
+    const target = container.querySelector<HTMLElement>(`[data-message-index="${turn.index}"]`);
+    if (!target) return [];
+    return [{
+      ...turn,
+      top: Math.min(99, Math.max(
+        1,
+        ((container.scrollTop + target.getBoundingClientRect().top - rect.top) / scrollRange) * 100,
+      )),
+    }];
+  });
+  updateActiveTurn();
+}
+
+function jumpToTurn(index: number) {
+  const container = listRef.value;
+  const target = container?.querySelector<HTMLElement>(`[data-message-index="${index}"]`);
+  if (!container || !target) return;
+  container.scrollTo({
+    top: container.scrollTop + target.getBoundingClientRect().top - container.getBoundingClientRect().top - 16,
+    behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
+  });
+}
 
 /** 前缀插入/窗口扩大后按 scrollHeight 差值补偿 scrollTop（保持视口停在原消息上，无跳动） */
 let pendingScrollAdjust: number | null = null;
@@ -644,6 +699,7 @@ async function loadOlderMessages() {
     windowExtra.value += RENDER_WINDOW_STEP;
     await nextTick();
     if (el) el.scrollTop += el.scrollHeight - beforeHeight;
+    syncTurnRail();
     return;
   }
   if (!chat.hasMoreOlder) return;
@@ -653,6 +709,19 @@ async function loadOlderMessages() {
   await nextTick();
   if (el) pendingScrollAdjust = el.scrollHeight - beforeHeight;
 }
+
+onMounted(() => {
+  window.addEventListener('resize', syncTurnRail);
+  void nextTick(syncTurnRail);
+});
+onUnmounted(() => window.removeEventListener('resize', syncTurnRail));
+watch(
+  () => chat.sessionId,
+  async () => {
+    await nextTick();
+    syncTurnRail();
+  },
+);
 
 /** 状态条「继续」：聚焦输入区并提示发送续跑（store.send 恢复语义，输入为空时不盲目发送） */
 function resumeRun() {
@@ -962,9 +1031,11 @@ watch(
     if (pendingScrollAdjust != null) {
       el.scrollTop += pendingScrollAdjust;
       pendingScrollAdjust = null;
+      syncTurnRail();
       return;
     }
     el.scrollTo({ top: el.scrollHeight });
+    syncTurnRail();
   },
 );
 watch(
@@ -1054,6 +1125,19 @@ watch(
 
         <!-- 消息流（含「回到底部」浮动按钮） -->
         <div class="chat-area">
+          <nav v-if="showTurnRail" class="turn-rail" aria-label="对话位置">
+            <button
+              v-for="marker in turnMarkers"
+              :key="marker.index"
+              class="turn-marker"
+              :class="{ active: marker.index === activeTurnIndex }"
+              :style="{ top: `${marker.top}%` }"
+              type="button"
+              :aria-label="`跳转到对话：${marker.preview || '空消息'}`"
+              :title="marker.preview || '空消息'"
+              @click="jumpToTurn(marker.index)"
+            />
+          </nav>
           <div ref="listRef" class="chat-scroll" @scroll.passive="onChatScroll">
           <div class="chat-inner">
             <!-- 深色极简空态：会话内无任何消息时的居中提示（13px faint） -->
@@ -1067,7 +1151,12 @@ watch(
               </button>
             </div>
             <!-- F-53：渲染窗口内消息；绝对下标 = i + hiddenCount（编辑/分叉按 chat.messages 定位） -->
-            <div v-for="(m, i) in visibleMessages" :key="m.seq ?? `local-${i}`">
+            <div
+              v-for="(m, i) in visibleMessages"
+              :key="m.seq ?? `local-${i}`"
+              class="chat-message"
+              :data-message-index="i + hiddenCount"
+            >
               <div v-if="m.role === 'user'" class="msg msg-user">
                 <span class="avatar user">👤</span>
                 <div class="ai-col">
@@ -1587,6 +1676,26 @@ watch(
 /* 消息流容器（含回到底部按钮的定位上下文） */
 .chat-area { flex: 1; min-height: 0; display: flex; flex-direction: column; position: relative; }
 .chat-scroll { flex: 1; overflow-y: auto; padding: 22px 0; }
+.turn-rail {
+  position: absolute; z-index: 3; left: 4px; top: 8px; bottom: 8px; width: 16px;
+  pointer-events: none;
+}
+.turn-rail::before {
+  content: ''; position: absolute; left: 7px; top: 0; bottom: 0;
+  width: 1px; background: var(--border);
+}
+.turn-marker {
+  position: absolute; left: 0; transform: translateY(-50%);
+  display: grid; place-items: center; width: 16px; height: 16px; padding: 0;
+  border: 0; background: transparent; cursor: pointer; pointer-events: auto;
+}
+.turn-marker::before {
+  content: ''; width: 4px; height: 4px; border-radius: 50%;
+  background: var(--text-faint); transition: width 0.12s, height 0.12s, background 0.12s;
+}
+.turn-marker:hover::before { width: 6px; height: 6px; background: var(--text-dim); }
+.turn-marker.active::before { width: 7px; height: 7px; background: var(--accent); }
+.turn-marker:focus-visible { outline: 2px solid var(--accent); outline-offset: -1px; border-radius: 50%; }
 /* 消息流与 .composer 同宽：内容列最大 912 居中（原 760 扩宽 20%），左右 padding 24 */
 .chat-inner { max-width: 960px; margin: 0 auto; padding: 0 24px; }
 /* 会话内空态：居中一行弱化提示 */
