@@ -78,9 +78,21 @@ node packages/cli/dist/index.js
 
 # 或启动 Web 控制台（默认 127.0.0.1:7902，--dev 为 7900）
 node packages/cli/dist/index.js serve
+
+# 无真实模型调用的 Web/API 冒烟
+pnpm smoke
+
+# 显式运行真实 Provider 烟测（会产生模型费用，并在目标目录创建 notes.txt）
+pnpm smoke:provider [项目目录]
+
+# 专项 Web 能力 E2E（大历史会创建 5000 条测试消息；终端缺少 node-pty 时明确失败）
+pnpm e2e:perf
+pnpm e2e:terminal
 ```
 
 **外部 Agent（可选）**：PATH 上存在受支持 CLI 时自动探测；也可在 Web **设置 → 外部 Agent** 或 `delta agents templates` / `delta agents add` 手动注册。注册后模型列表会出现 `cli:*`，会话即走外部引擎。
+
+用户插件需先加入信任清单才会加载。Web 视图模块以 ESM 默认导出 Vue 组件选项对象；组件可提供 `template` 或 `render`，模块通过 `delta serve` 同源加载。
 
 ## Windows 安装（F-51）
 

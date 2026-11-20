@@ -248,6 +248,8 @@ async function start(opts: CliOpts): Promise<void> {
     systemPrompt: promptAssembly.parts.staticText,
     systemPromptParts: promptAssembly.parts,
     refreshDynamic: promptAssembly.refreshDynamic,
+    // F-60 上下文面板：/context 进程内直调的输入收集句柄（与 run 组装同源）
+    promptBreakdown: promptAssembly.breakdown,
     skillsRuntime: promptAssembly.skills,
     // F-27 Hook 系统：工具挂钩 + SessionStart/Stop/SessionEnd 生命周期
     hooks: HookManager.load(cwd, undefined, (o) => {
@@ -276,14 +278,34 @@ async function start(opts: CliOpts): Promise<void> {
 }
 // ── 裸任务路由：`delta "任务" --json` 等价于 `delta run "任务" --json` ──
 async function runCli(): Promise<void> {
-  try {
-    await loadCliPlugins(process.cwd());
-  } catch (e) {
-    console.error(`⚠ 插件加载失败（已跳过）：${(e as Error).message}`);
+  const argv = process.argv.slice(2);
+  const valueOptions = new Set([
+    '-m', '-p', '--model', '--provider', '--permission', '--allow', '--git',
+    '--max-turns', '--mode', '--expert', '--db',
+  ]);
+  let command: string | undefined;
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i]!;
+    if (arg === '--') break;
+    if (valueOptions.has(arg)) {
+      if (!arg.startsWith('--') || !arg.includes('=')) i++;
+      continue;
+    }
+    if (arg.startsWith('-')) continue;
+    command = arg;
+    break;
+  }
+  // serve activates plugins with its own host; loading them here first would
+  // activate each plugin twice in the same process and duplicate registrations.
+  if (command !== 'serve') {
+    try {
+      await loadCliPlugins(process.cwd());
+    } catch (e) {
+      console.error(`⚠ 插件加载失败（已跳过）：${(e as Error).message}`);
+    }
   }
   mountCommands(program);
   const KNOWN_SUBCOMMANDS = new Set([...BUILTIN_CLI_TOP_LEVEL_COMMANDS, 'help', ...commandNames()]);
-  const argv = process.argv.slice(2);
   if (argv.length > 0 && !argv[0]!.startsWith('-') && !KNOWN_SUBCOMMANDS.has(argv[0]!)) {
     process.argv.splice(2, 0, 'run');
   }
@@ -296,4 +318,3 @@ runCli().catch((e) => {
 });
 
 void path;
-

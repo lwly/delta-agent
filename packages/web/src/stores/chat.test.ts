@@ -106,7 +106,7 @@ describe('chat store 预算告警提示', () => {
     chat.onEvent({ type: 'budget_alert', level: 1.0, usedTokenPct: 1.09, usedCostPct: 0.09 });
     const alerts = chat.notices.filter((n) => n.text.startsWith('⚠ 预算告警'));
     expect(alerts).toHaveLength(1);
-    expect(alerts[0]!.text).toBe('⚠ 预算告警（100%）：累计 token 109% / 累计费用 9%');
+    expect(alerts[0]!.text).toBe('⚠ 预算告警（100%）：累计 token 109%（触发告警） / 累计费用 9%');
   });
 
   it('同 tag 替换不影响其他 notice（数量不丢失、相对顺序保持）', () => {
@@ -118,8 +118,14 @@ describe('chat store 预算告警提示', () => {
     expect(chat.notices.map((n) => n.text)).toEqual([
       expect.stringContaining('上下文已压缩'),
       '✔ n1 完成',
-      '⚠ 预算告警（80%）：累计 token 85% / 累计费用 7%',
+      '⚠ 预算告警（80%）：累计 token 85%（触发告警） / 累计费用 7%',
     ]);
+  });
+
+  it('标明由费用预算触发的告警', () => {
+    const chat = useChatStore();
+    chat.onEvent({ type: 'budget_alert', level: 0.5, usedTokenPct: 0.12, usedCostPct: 0.57 });
+    expect(chat.notices.at(-1)?.text).toBe('⚠ 预算告警（50%）：累计 token 12% / 累计费用 57%（触发告警）');
   });
 });
 

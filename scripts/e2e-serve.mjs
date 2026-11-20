@@ -20,6 +20,7 @@ import {
   createPluginHost,
   loadPlugins,
 } from '../packages/core/dist/index.js';
+import { TerminalManager } from '../packages/core/dist/server/terminal.js';
 import { promises as fsp } from 'node:fs';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
@@ -70,6 +71,9 @@ const hub = new SessionHub({
   registry: new ToolRegistry(),
   resolveProvider: async () => new ScriptedFakeProvider('scripted'),
 });
+const terminal = new TerminalManager({
+  resolveWorkRoot: (sessionId) => hub.resolveSessionWorkRoot(sessionId),
+});
 const server = createWebServer({
   service: svc,
   hub,
@@ -80,6 +84,7 @@ const server = createWebServer({
   // 防止 e2e 的安装类用例（F-52 市场面板）污染真实 ~/.delta
   skillsHomeDir: tmp,
   configHomeDir: tmp,
+  terminal,
   ...(pluginRoutes.length > 0 ? { routes: pluginRoutes } : {}),
   pluginsSnapshot,
 });
@@ -90,6 +95,7 @@ let closing = false;
 async function shutdown() {
   if (closing) return;
   closing = true;
+  terminal.killAll();
   await new Promise((r) => server.close(() => r()));
   svc.close();
   if (process.env.E2E_KEEP !== '1') await fsp.rm(tmp, { recursive: true, force: true }).catch(() => undefined);

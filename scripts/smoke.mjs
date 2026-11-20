@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * 真机冒烟测试：用已存储的 Provider 配置跑一次完整 ReAct 循环。
- * 用法：node scripts/smoke.mjs [项目目录]（缺省 /tmp/yz-smoke）
+ * 用法：pnpm smoke:provider [项目目录]（缺省使用临时目录）
  * 无任何硬编码密钥 —— 走 `delta models add` 的加密存储或环境变量。
  */
 import { mkdtemp, writeFile, readFile } from 'node:fs/promises';
@@ -9,15 +9,19 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import {
-  DeepSeekProvider,
-  ProviderManager,
   ToolRegistry,
   BudgetManager,
-  runReAct,
-  resolveProviderFromEnv,
 } from '../packages/core/dist/index.js';
+import { runReAct } from '../packages/core/dist/engine/index.js';
+import { resolveProviderFromEnv } from '../packages/core/dist/session/index.js';
 
-const root = process.argv[2] ?? (await mkdtemp(path.join(os.tmpdir(), 'yz-smoke-')));
+const args = process.argv.slice(2);
+if (!args.includes('--real-provider')) {
+  console.error('该烟测会调用真实 Provider 并产生费用；确认后运行：pnpm smoke:provider [项目目录]');
+  process.exit(2);
+}
+const projectDir = args.find((arg) => arg !== '--real-provider');
+const root = projectDir ?? (await mkdtemp(path.join(os.tmpdir(), 'yz-smoke-')));
 fs.mkdirSync(root, { recursive: true });
 
 console.log(`[smoke] project root: ${root}`);

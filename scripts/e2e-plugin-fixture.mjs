@@ -22,7 +22,7 @@ export async function installE2ePluginFixture(home) {
   await fsp.writeFile(
     path.join(cmdDir, 'index.js'),
   `export function activate(host) {
-  host.registerCommand({
+  host.registerCommand?.({
     name: 'plugin-e2e-hello',
     mount(program) {
       program

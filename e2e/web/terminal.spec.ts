@@ -6,6 +6,9 @@ test('内置终端：打开 → 执行命令 → 重载后回放', async ({ page
   // 能力探测：node-pty 不可用（如沙箱禁 pty fork）→ 跳过，不误报
   const st = await request.get('/api/terminal/status');
   const status = (await st.json()) as { available: boolean };
+  if (!status.available && process.env.E2E_REQUIRE_TERMINAL === '1') {
+    throw new Error('终端 E2E 被显式要求运行，但 node-pty 不可用');
+  }
   test.skip(!status.available, '终端能力不可用（node-pty 缺失或环境禁 pty），跳过');
   await ensureProjectAndSession(request, '终端会话');
   await openSession(page, '终端会话');
@@ -14,7 +17,15 @@ test('内置终端：打开 → 执行命令 → 重载后回放', async ({ page
   await page.locator('.tool-chip', { hasText: '🖥 终端' }).click();
   await expect(page.locator('.term-pane')).toBeVisible();
   await expect(page.locator('.term-warn', { hasText: '直接执行，不经 Agent 确认' })).toBeVisible();
-  await page.locator('.term-root').waitFor({ state: 'visible', timeout: 10_000 });
+  await page.locator('.term-root, .term-fallback').waitFor({ state: 'visible', timeout: 10_000 });
+  const fallback = page.locator('.term-fallback');
+  if (await fallback.isVisible()) {
+    const reason = await fallback.innerText();
+    if (process.env.E2E_REQUIRE_TERMINAL === '1') {
+      throw new Error(`终端 E2E 被显式要求运行，但启动失败：${reason}`);
+    }
+    test.skip(true, `终端 shell 不可用：${reason}`);
+  }
 
   // 2. 执行命令：xterm 输入回显命令与输出
   const termInput = page.locator('.xterm-helper-textarea');

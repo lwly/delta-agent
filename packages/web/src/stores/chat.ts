@@ -311,11 +311,16 @@ export const useChatStore = defineStore('chat', {
           this.notice(`上下文已压缩：${ev.beforeTokens} → ${ev.afterTokens} tokens`);
           break;
         case 'budget_alert': {
-          const level = Math.round(Number(ev.level) * 100);
-          const tokenPct = Math.round(Number(ev.usedTokenPct) * 100);
-          const costPct = Math.round(Number(ev.usedCostPct) * 100);
+          const threshold = Number(ev.level);
+          const level = Math.round(threshold * 100);
+          const tokenUsage = Number(ev.usedTokenPct);
+          const costUsage = Number(ev.usedCostPct);
+          const tokenPct = Math.round(tokenUsage * 100);
+          const costPct = Math.round(costUsage * 100);
+          const tokenTrigger = tokenUsage >= threshold ? '（触发告警）' : '';
+          const costTrigger = costUsage >= threshold ? '（触发告警）' : '';
           // 同 tag 替换：50% → 80% → 100% 逐级触发时只保留最新一条，不堆叠历史告警
-          this.notice(`⚠ 预算告警（${level}%）：累计 token ${tokenPct}% / 累计费用 ${costPct}%`, 'budget_alert');
+          this.notice(`⚠ 预算告警（${level}%）：累计 token ${tokenPct}%${tokenTrigger} / 累计费用 ${costPct}%${costTrigger}`, 'budget_alert');
           break;
         }
         case 'budget_exhausted':

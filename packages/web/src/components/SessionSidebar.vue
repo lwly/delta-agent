@@ -353,6 +353,7 @@ const {
 .full { width: 100%; margin-bottom: 12px; }
 .path-row { display: flex; gap: 8px; align-items: center; margin-bottom: 12px; }
 .path-row .full, .path-row .btn { margin-bottom: 0; }
+.path-row .btn { flex: 0 0 auto; min-width: max-content; white-space: nowrap; }
 .path-row input[readonly] { color: var(--text-dim); background: var(--bg-elevated); cursor: default; }
 .modal-btns { display: flex; gap: 10px; justify-content: flex-end; }
 @media (max-width: 1023px) {

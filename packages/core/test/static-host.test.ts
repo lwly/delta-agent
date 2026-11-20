@@ -34,6 +34,7 @@ function listen(dir: string): Promise<{ server: http.Server; port: number }> {
 function get(port: number, urlPath: string, headers: Record<string, string> = {}): Promise<{
   status: number;
   encoding: string | undefined;
+  contentType: string | undefined;
   body: string;
 }> {
   return new Promise((resolve, reject) => {
@@ -44,6 +45,7 @@ function get(port: number, urlPath: string, headers: Record<string, string> = {}
         resolve({
           status: res.statusCode ?? 0,
           encoding: res.headers['content-encoding'],
+          contentType: res.headers['content-type'],
           body: Buffer.concat(chunks).toString(),
         }),
       );
@@ -77,6 +79,20 @@ describe('tryServeStatic', () => {
     const api = await get(port, '/api/projects');
     expect(api.status).toBe(404);
     expect(api.body).toBe('miss');
+
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('以 JavaScript MIME 托管用户插件 ESM 模块', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'delta-static-'));
+    fs.writeFileSync(path.join(dir, 'plugin.mjs'), 'export default {};');
+    const { server, port } = await listen(dir);
+    servers.push(server);
+
+    const module = await get(port, '/plugin.mjs');
+    expect(module.status).toBe(200);
+    expect(module.contentType).toContain('text/javascript');
+    expect(module.body).toBe('export default {};');
 
     fs.rmSync(dir, { recursive: true, force: true });
   });

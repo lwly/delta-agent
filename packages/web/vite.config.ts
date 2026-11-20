@@ -52,6 +52,11 @@ function precompressAssets(): Plugin {
 
 export default defineConfig({
   plugins: [vue(), precompressAssets()],
+  resolve: {
+    alias: {
+      vue: 'vue/dist/vue.esm-bundler.js',
+    },
+  },
   server: {
     port: 7901,
     proxy: {

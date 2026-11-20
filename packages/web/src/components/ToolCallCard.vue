@@ -202,10 +202,11 @@ function copyOut() {
 <template>
   <div class="tcard" :class="[`st-${status}`, { open }]">
     <!-- 首行：图标 + 工具名 + 状态徽章 + 耗时 + 步骤序号 + 折叠/复制 -->
-    <div class="tcard-head" role="button" tabindex="0" :title="open ? '点击折叠' : '点击展开'" @click="open = !open" @keydown.enter.prevent="open = !open">
+    <div class="tcard-head" role="button" tabindex="0" :aria-expanded="open" :title="open ? '点击折叠' : '点击展开'" @click="open = !open" @keydown.enter.prevent="open = !open" @keydown.space.prevent="open = !open">
       <span class="tcard-ico">{{ icon }}</span>
       <span class="tcard-name" :title="name">{{ label }}</span>
       <span v-if="label !== name" class="tcard-en">{{ name }}</span>
+      <span class="tcard-cmd" :class="{ mono: name === 'run_command' }" :title="cmdSummary">{{ cmdSummary }}</span>
       <span class="tbadge" :class="`b-${status}`">{{ statusLabel }}</span>
       <span v-if="durationLabel" class="tcard-dur">{{ durationLabel }}</span>
       <span v-if="seq != null" class="tcard-seq">第 {{ seq }} 步</span>
@@ -215,15 +216,11 @@ function copyOut() {
         class="sandbox-badge"
         :title="`沙箱后端 ${sandboxMeta.mode}${sandboxMeta.degraded ? '（已降级）' : ''}`"
       >🛡 {{ sandboxMeta.mode }}{{ sandboxMeta.ms != null ? ` · ${sandboxMeta.ms}ms` : '' }}</span>
-      <span class="tcard-spring" />
       <button class="tcopy" type="button" :title="`复制 ${name} 参数 JSON`" @click.stop="copyJson">
         {{ copiedJson ? '已复制 ✓' : '复制 JSON' }}
       </button>
       <span class="tcard-caret" :class="{ rot: open }" aria-hidden="true">▶</span>
     </div>
-
-    <!-- 命令区：折叠态也保持可见的主参数摘要（run_command = 可读命令文本） -->
-    <div class="tcard-cmd" :class="{ mono: name === 'run_command' }" :title="cmdSummary">{{ cmdSummary }}</div>
 
     <!-- 卡片正文：折叠态不渲染（长列表性能红线） -->
     <div v-if="open" class="tcard-body">
@@ -270,16 +267,20 @@ function copyOut() {
 /* 头部：8px 12px padding，hover --bg-hover */
 .tcard-head {
   display: flex; align-items: center; gap: 8px;
-  padding: 8px 12px; cursor: pointer; user-select: none;
+  padding: 7px 10px; cursor: pointer; user-select: none;
   transition: background 0.12s;
 }
 .tcard-head:hover { background: var(--bg-hover); }
 .tcard-ico { font-size: 13px; flex: none; width: 18px; text-align: center; }
-.tcard-name { font-size: 12.5px; font-weight: 600; color: var(--accent); white-space: nowrap; }
+.tcard-name { flex: none; font-size: 12.5px; font-weight: 600; color: var(--accent); white-space: nowrap; }
 .tcard-en { font-family: var(--mono); font-size: 10px; color: var(--text-dim); white-space: nowrap; opacity: 0.85; }
+.tcard-cmd {
+  flex: 1; min-width: 24px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-size: 12px; color: var(--text-dim);
+}
+.tcard-cmd.mono { font-family: var(--mono); color: var(--text); font-size: 11.5px; }
 .tcard-dur { font-family: var(--mono); font-size: 11px; color: var(--text-dim); white-space: nowrap; }
 .tcard-seq { font-size: 11px; color: var(--text-dim); white-space: nowrap; }
-.tcard-spring { flex: 1; min-width: 0; }
 .tcard-caret { color: var(--text-faint); font-size: 10px; transition: transform 0.15s; flex: none; }
 .tcard-caret.rot { transform: rotate(90deg); }
 
@@ -307,16 +308,8 @@ function copyOut() {
 }
 .tcopy:hover { color: var(--accent); border-color: var(--accent-border); background: var(--accent-soft); }
 
-/* 命令区：折叠/展开均可见的主参数摘要行 */
-.tcard-cmd {
-  padding: 6px 12px 8px; font-size: 12px; color: var(--text-dim);
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  border-top: 1px solid var(--border); min-width: 0;
-}
-.tcard-cmd.mono { font-family: var(--mono); color: var(--text); font-size: 12px; }
-
 /* 正文 */
-.tcard-body { padding: 0 12px 10px; min-width: 0; }
+.tcard-body { padding: 8px 10px 10px; min-width: 0; border-top: 1px solid var(--border); }
 .tcard-hint {
   display: flex; align-items: center; gap: 8px;
   padding: 8px 0 2px; font-size: 12px; color: var(--text-dim);

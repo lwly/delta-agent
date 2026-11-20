@@ -12,6 +12,7 @@
  */
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { createPinia, setActivePinia } from 'pinia';
+import type { WorkerTaskStatus } from '../api/client';
 
 const mocks = vi.hoisted(() => ({
   listWorkerTasks: vi.fn(),
@@ -30,7 +31,7 @@ vi.mock('../composables/useActivityStream', () => ({
 
 import { ACTIVITY_IDLE_INTERVAL_MS, POLL_INTERVAL_MS, useTasksStore } from './tasks';
 
-const task = (id: string, status: string, project = 'p1') => ({
+const task = (id: string, status: WorkerTaskStatus, project = 'p1') => ({
   id,
   project_id: project,
   router_session_id: 'r1',

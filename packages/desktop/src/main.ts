@@ -16,7 +16,7 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, shell, Tray } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, shell, Tray } from 'electron';
 import { createServeRuntime, type ServeRuntime } from '@delta/host';
 import { FILES, userConfigDir } from '@delta/core/paths';
 import { RunLog } from '@delta/core/logging';
@@ -62,6 +62,26 @@ function resolveWebDistDir(): string | undefined {
 function resolveWindowIcon(): string | undefined {
   const iconPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../icons/icon.png');
   return fs.existsSync(iconPath) ? iconPath : undefined;
+}
+
+function createTray(iconPath: string): Tray {
+  if (process.platform !== 'darwin') return new Tray(iconPath);
+  const svg = [
+    '<svg xmlns="http://www.w3.org/2000/svg" width="36" height="36" viewBox="0 0 36 36">',
+    '<path fill="none" stroke="#000" stroke-width="3" stroke-linejoin="round" d="M18 4 33 32H3z"/>',
+    '</svg>',
+  ].join('');
+  let image = nativeImage.createFromDataURL(
+    `data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}`,
+  );
+  let template = true;
+  if (image.isEmpty()) {
+    image = nativeImage.createFromPath(iconPath);
+    template = false;
+  }
+  image = image.resize({ width: 22, height: 22 });
+  if (!image.isEmpty()) image.setTemplateImage(template);
+  return new Tray(image);
 }
 
 async function bootstrap(): Promise<void> {
@@ -130,7 +150,7 @@ async function bootstrap(): Promise<void> {
     win.show();
     win.focus();
   };
-  const tray = trayIcon ? new Tray(trayIcon) : undefined;
+  const tray = trayIcon ? createTray(trayIcon) : undefined;
   if (tray) {
     trayActive = true;
 
