@@ -25,6 +25,7 @@ describe('P4 builtin HTTP routes', () => {
       'trash',
       'search',
       'system',
+      'context',
     ]);
   });
 });

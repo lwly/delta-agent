@@ -18,6 +18,7 @@ import {
   formatDebugReport,
 } from '@delta/core/prompt';
 import { buildAssembleContext, seedExpertSkills, type ExpertRecord } from '@delta/core/experts';
+import { estimateTextTokens } from '@delta/core/context';
 import { SkillBuffer, discoverSkills, suggestSkill, type SkillMeta, type SkillRuntime } from '@delta/core/skills';
 
 export interface AssemblePromptOptions {
@@ -47,6 +48,15 @@ export interface PromptAssembly {
   rebuild: () => Promise<void>;
   /** --debug-prompt 报告 */
   debugReport: () => string;
+  /**
+   * F-60 上下文面板输入收集（与 run 组装同源）：
+   * sections 取自同一 assemble 路径，但 loadedSkills 置空——skills 段为纯索引，
+   * 已加载内容走 skillItems 单列，防止 computeContextBreakdown 双计。
+   */
+  breakdown: () => {
+    sections: Array<{ id: string; tokens: number }>;
+    skillItems: Array<{ id: string; label: string; tokens: number }>;
+  };
 }
 
 export async function assemblePrompt(opts: AssemblePromptOptions): Promise<PromptAssembly> {
@@ -146,6 +156,13 @@ export async function assemblePrompt(opts: AssemblePromptOptions): Promise<Promp
       const s = assembler.assemble(ctx());
       const report = formatDebugReport(buildDebugReport({ split: s, final: new PromptBuilder().build(s) }));
       return seedWarnings.length > 0 ? `${report}\n─── 预置技能 ───\n${seedWarnings.map((w) => `⚠ ${w}`).join('\n')}` : report;
+    },
+    breakdown: () => {
+      const s = assembler.assemble({ ...ctx(), loadedSkills: [] });
+      return {
+        sections: s.sections.map((sec) => ({ id: sec.id, tokens: sec.tokens })),
+        skillItems: buffer.list().map((b) => ({ id: b.name, label: b.name, tokens: estimateTextTokens(b.content) })),
+      };
     },
   };
 }

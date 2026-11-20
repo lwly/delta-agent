@@ -27,6 +27,7 @@ import { describeImage, ImageError, prepareImages, type PreparedImage } from '@d
 import { formatSearchHits } from '@delta/core/search';
 import { PermissionState, type PermissionMode } from '@delta/core/permissions';
 import { BudgetManager } from '@delta/core/budget';
+import { computeContextBreakdown } from '@delta/core/context';
 import type { SkillRuntime } from '@delta/core/skills';
 import {
   ExpertStore,
@@ -49,6 +50,7 @@ import { BranchCard } from './branch-card.js';
 import { WorktreeBar } from './worktree-bar.js';
 import { theme, icons } from './theme.js';
 import { DiffView } from './diff-view.js';
+import { collectCliBreakdownInput, formatContextPanel, type CliBreakdownSource } from '../context-panel.js';
 
 interface Item {
   id: number;
@@ -111,6 +113,8 @@ export interface AppOptions {
   systemPromptParts?: { staticText: string; dynamicText: string };
   /** M3：每轮动态段刷新（时间戳等随轮次更新，静态缓存前缀不动） */
   refreshDynamic?: () => string;
+  /** F-60：上下文面板输入收集句柄（PromptAssembly.breakdown，与 run 组装同源；缺省 = /context 不可用） */
+  promptBreakdown?: () => CliBreakdownSource;
   /** M3：Skill 两阶段加载 runtime（load_skill/unload_skill 工具） */
   skillsRuntime?: SkillRuntime;
   /** F-27 Hook 系统（SessionStart/Stop/SessionEnd 生命周期 + 工具挂钩） */
@@ -798,6 +802,7 @@ export function App(props: AppOptions) {
               '  /direct  下一次任务跳过规划直接执行',
               '  /auto    恢复自动路由（简单任务检测）',
               '  /budget  查看 Token / 费用用量',
+              '  /context 查看当前上下文占用明细（F-60：5 类拆解 + 窗口占比）',
               '  /changes 查看会话文件变更汇总（F-24）',
               '  /rollback [id] 回滚变更（缺省全部；id = 回滚该变更之后）',
               '  /branch  弹出分支列表切换会话工作分支（F-37，n 新建 / Esc 取消）',
@@ -1010,6 +1015,28 @@ export function App(props: AppOptions) {
             kind: 'system',
             text: `Token: ${b.usedTokens().toLocaleString()} / ${b.config.maxTokens.toLocaleString()} (${(b.usedTokenPct() * 100).toFixed(1)}%)\n费用: $${b.state.usedCostUsd.toFixed(4)} / $${b.config.maxCostUsd.toFixed(2)}\n本次进程累计: in=${usage.input} out=${usage.output}`,
           });
+          return true;
+        }
+        case 'context': {
+          // F-60 上下文面板：进程内直调 computeContextBreakdown（不走 HTTP），一次性渲染
+          if (!props.promptBreakdown) {
+            addItem({ kind: 'system', text: '✘ /context 不可用（未接入 prompt 组装句柄）' });
+            return true;
+          }
+          void (async () => {
+            try {
+              const input = collectCliBreakdownInput({
+                history: props.service.getHistory(props.session.id),
+                registry: registryRef.current,
+                prompt: props.promptBreakdown!(),
+                // 与 run 组装同源（RunContext.windowTokens 恒 200_000）
+                windowTokens: 200_000,
+              });
+              addItem({ kind: 'system', text: formatContextPanel(computeContextBreakdown(input)) });
+            } catch (e) {
+              addItem({ kind: 'system', text: `✘ ${(e as Error).message}` });
+            }
+          })();
           return true;
         }
         case 'exit':

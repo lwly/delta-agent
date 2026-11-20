@@ -80,4 +80,5 @@ export const BUILTIN_HTTP_ROUTE_GROUPS = [
   'trash',
   'search',
   'system',
+  'context',
 ] as const;

@@ -45,6 +45,10 @@ import TaskBoard from '../components/TaskBoard.vue';
 // 任务详情右滑面板（Worker 会话轻量视图；零新通道，复用既有会话 API）
 import TaskDetailPanel from '../components/TaskDetailPanel.vue';
 import { useTasksStore } from '../stores/tasks';
+// F-60 上下文用量面板：底栏圆按钮 + 弹窗（store 接线随会话切换/ run 结束自动刷新）
+import ContextUsageButton from '../components/ContextUsageButton.vue';
+import ContextUsageModal from '../components/ContextUsageModal.vue';
+import { useContextUsageStore } from '../stores/contextUsage';
 import { resolveSelectedModel } from '../utils/modelChoice';
 
 const ws = useWorkspaceStore();
@@ -54,6 +58,9 @@ const expertsStore = useExpertsStore();
 const panel = useFilePanelStore();
 // F-54 后台任务：随会话切换启停轮询（离开工作台即停，防孤儿定时器）
 const bgTasks = useBgTasksStore();
+// F-60 上下文用量：随会话切换拉取 + run 结束自动刷新（bind 幂等，watch 生命周期随本组件）
+const ctxUsage = useContextUsageStore();
+ctxUsage.bind();
 watch(
   () => chat.sessionId,
   (id) => bgTasks.watch(id ?? null),
@@ -1299,6 +1306,8 @@ watch(
                   <option value="plan">📖 只读</option>
                   <option value="yolo">⚡ 全部放行</option>
                 </select>
+                <!-- F-60 上下文占用：圆形常显指示（点按打开明细弹窗） -->
+                <ContextUsageButton />
               </div>
             </div>
             <div v-if="pendingImages.length" class="pending-imgs">
@@ -1422,6 +1431,8 @@ watch(
       @close="expertTrustPending = null"
       @confirmed="onTrustConfirmed"
     />
+    <!-- F-60 上下文用量弹窗（5 类拆解 + 逐项明细 + 窗口标注） -->
+    <ContextUsageModal v-if="ctxUsage.modalOpen" @close="ctxUsage.closeModal()" />
   </div>
 </template>
 

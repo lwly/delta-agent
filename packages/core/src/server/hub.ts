@@ -16,6 +16,14 @@ import type {
 } from '@delta/shared';
 import type { BudgetConfig } from '@delta/shared';
 import { BudgetManager } from '../context/budget.js';
+// F-60 上下文用量面板：5 类统计纯函数 + 窗口兜底常量（输入收集在本方法，估算收口在纯函数）
+import {
+  computeContextBreakdown,
+  DEFAULT_WINDOW_TOKENS,
+  type ContextBreakdown,
+  type ContextBreakdownInput,
+} from '../context/breakdown.js';
+import { createHash } from 'node:crypto';
 import { defaultModelFor } from '../llm/defaults.js';
 import { PromptBuilder } from '../prompt/builder.js';
 import { SplitPromptAssembler } from '../prompt/split-assembler.js';
@@ -1123,13 +1131,99 @@ export class SessionHub {
     }
   }
 
-  /** 组装静态/动态分段提示词（与 CLI 同源：8 层 + Skill 索引；F-39 起共用 buildAssembleContext）。 */
-  private async buildPrompt(
+  // ── F-60 上下文用量面板（docs/design-f60-context-panel.md §3.3/§4.3）────────
+
+  /** F-60 per-session 轻量 memo：key 命中直接返回上次结果对象（GET 幂等重复零重算）。 */
+  private breakdownMemo = new Map<string, { key: string; result: ContextBreakdown }>();
+
+  /**
+   * F-60：当前会话上下文占用（5 类拆解 + 窗口大小）。
+   * 输入收集与 send() 的 run 组装同源 + per-session memo（Q1 弱化缓存：
+   * key = 工具 fingerprint + 消息数 + 末条 hash，输入任一变化自然失效，无主动失效链）。
+   */
+  async getContextBreakdown(sessionId: string): Promise<ContextBreakdown> {
+    const input = await this.collectBreakdownInput(sessionId);
+    const key = this.breakdownMemoKey(input);
+    const cached = this.breakdownMemo.get(sessionId);
+    if (cached && cached.key === key) return cached.result;
+    const result = computeContextBreakdown(input);
+    this.breakdownMemo.set(sessionId, { key, result });
+    return result;
+  }
+
+  /** F-60 memo key：窗口 + 工具集 fingerprint（名称排序拼接 hash）+ 消息数 + 末条消息 hash + skill 数。 */
+  private breakdownMemoKey(input: ContextBreakdownInput): string {
+    const hash = createHash('sha256');
+    hash.update(String(input.windowTokens));
+    hash.update('\u0000');
+    hash.update(input.tools.map((t) => t.name).sort().join(','));
+    hash.update(`\u0000#${input.messages.length}`);
+    const last = input.messages[input.messages.length - 1];
+    hash.update(`\u0000${last ? `${last.role}\u0000${last.content}` : ''}`);
+    hash.update(`\u0000#${input.skillItems.length}`);
+    return hash.digest('hex');
+  }
+
+  /**
+   * F-60 输入收集（design §9-2）：专家解析 / registry 白名单收窄 / assemble ctx 构造
+   * 全部复用 run 路径的既有私有方法（不改 run 行为），空闲期（无 run）可安全调用。
+   * skillItems 恒为空数组：hub 的 buildPrompt 未把已加载 skill 注入 L5（既有行为），
+   * 口径以 assemble 的 skills 段（索引）为准，见交付摘要遗留说明。
+   */
+  private async collectBreakdownInput(sessionId: string): Promise<ContextBreakdownInput> {
+    const pair = this.sessionWithProject(sessionId);
+    if (!pair) throw new Error('session not found');
+    const { session, project } = pair;
+    const workRoot = resolveWorkRoot(session, project.root_path);
+    // F-39：专家解析与 send() 同源（包丢失 → 无专家运行，AC-9 降级）
+    const expert: ExpertRecord | undefined = session.expert
+      ? await this.expertStoreFor(workRoot).get(session.expert)
+      : undefined;
+    // run 同源 registry 视图（L4 白名单口径）；Router 收窄与 send() 同款交集语义
+    const allow = resolveToolAllow(
+      expert?.tools ?? null,
+      this.deps.registry.definitions().map((d) => d.name),
+    );
+    let effectiveAllow = allow.allow;
+    if (session.kind === 'router') {
+      const routerAllow = new Set(['dispatch_task', 'task_status']);
+      effectiveAllow =
+        effectiveAllow === null
+          ? routerAllow
+          : new Set([...effectiveAllow].filter((n) => routerAllow.has(n)));
+    }
+    const runRegistry = restrictRegistry(this.deps.registry, effectiveAllow);
+    // prompt 逐段统计：与 buildPrompt 走同一 assemble 路径（design §1.1-3）
+    const split = await this.assembleSplit(
+      workRoot,
+      // 外部会话 session.model 为虚拟 id（cli:*/acp:*），非空短路；空闲期不解析 Provider
+      //（模型字符串仅影响 L7 展示行，token 体量恒定）
+      session.model || this.deps.defaultModel || 'delta-default',
+      runRegistry.definitions(),
+      expert,
+    );
+    return {
+      // 0 = 引擎未提供 → 纯函数回落 DEFAULT_WINDOW_TOKENS 并置 window_fallback（与 compaction 同源）
+      windowTokens: this.deps.windowTokens ?? 0,
+      messages: this.deps.service.getHistory(sessionId),
+      tools: runRegistry
+        .definitions()
+        .map((d) => ({ name: d.name, schemaJson: JSON.stringify(d.parameters) })),
+      promptSections: split.sections.map((s) => ({ id: s.id, tokens: s.tokens })),
+      skillItems: [],
+    };
+  }
+
+  /**
+   * F-60（design §9-2）：split-assembler 逐段统计——buildPrompt 与 getContextBreakdown
+   * 共用同一 assemble 路径（顺带重构，run 路径行为零变化：PromptBuilder 消费结果不变）。
+   */
+  private async assembleSplit(
     projectRoot: string,
     model: string,
     tools: Array<{ name: string; description: string; parameters: Record<string, unknown> }>,
     expert?: ExpertRecord,
-  ): Promise<{ staticText: string; dynamicText: string }> {
+  ): Promise<import('../prompt/split-assembler.js').AssembleSplitResult> {
     const { promises: fs } = await import('node:fs');
     const assembler = new SplitPromptAssembler();
 
@@ -1158,10 +1252,20 @@ export class SessionHub {
         cwd: projectRoot,
         now: new Date(),
         model,
-        contextWindow: this.deps.windowTokens ?? 200_000,
+        contextWindow: this.deps.windowTokens ?? DEFAULT_WINDOW_TOKENS,
       },
     });
-    const split = assembler.assemble(ctx);
+    return assembler.assemble(ctx);
+  }
+
+  /** 组装静态/动态分段提示词（与 CLI 同源：8 层 + Skill 索引；F-39 起共用 buildAssembleContext）。 */
+  private async buildPrompt(
+    projectRoot: string,
+    model: string,
+    tools: Array<{ name: string; description: string; parameters: Record<string, unknown> }>,
+    expert?: ExpertRecord,
+  ): Promise<{ staticText: string; dynamicText: string }> {
+    const split = await this.assembleSplit(projectRoot, model, tools, expert);
     const final = new PromptBuilder().build(split);
     return { staticText: final.staticText, dynamicText: final.dynamicText };
   }

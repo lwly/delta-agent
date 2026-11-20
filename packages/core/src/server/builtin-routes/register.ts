@@ -13,6 +13,7 @@ import { appendProvidersBuiltinRoutes } from './providers.js';
 import { appendModelsRoutingBuiltinRoutes } from './models-routing.js';
 import { appendSessionBuiltinRoutes } from './sessions.js';
 import { appendSessionDetailBuiltinRoutes } from './sessions-detail.js';
+import { appendContextBuiltinRoutes } from './context.js';
 import { appendSessionStreamBuiltinRoutes } from './sessions-stream.js';
 import { appendBrowseBuiltinRoutes } from './browse.js';
 import { appendExpertsBuiltinRoutes } from './experts.js';
@@ -40,6 +41,7 @@ export function appendBuiltinHttpRoutes(routeTable: RouteDef[], ctx: BuiltinHttp
   appendModelsRoutingBuiltinRoutes(routeTable, ctx);
   appendSessionBuiltinRoutes(routeTable, ctx);
   appendSessionDetailBuiltinRoutes(routeTable, ctx);
+  appendContextBuiltinRoutes(routeTable, ctx);
   appendSessionStreamBuiltinRoutes(routeTable, ctx);
   appendBrowseBuiltinRoutes(routeTable, ctx);
   appendExpertsBuiltinRoutes(routeTable, ctx);
