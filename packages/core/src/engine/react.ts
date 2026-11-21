@@ -160,6 +160,9 @@ export async function* runReAct(
     usageTotal.outputTokens += usage.outputTokens;
     usageTotal.costUsd = (usageTotal.costUsd ?? 0) + (usage.costUsd ?? 0);
     if (usage.inputTokens > 0 || usage.outputTokens > 0) {
+      // 收尾轮是真实消耗：计入预算（此前只进 usageTotal / usage 表，
+      // 预算累计比 done.usage 少一整轮——硬停链路的账实差就来自这里）
+      ctx.budget.record(usage);
       yield { type: 'usage', usage, model: ctx.model };
     }
   };

@@ -97,9 +97,9 @@ function onResume() {
     <button v-if="state === 'running'" class="ctrl pause" type="button" title="暂停执行（发送消息可恢复）" @click="chat.pause()">⏸ 暂停</button>
     <button v-if="state === 'running'" class="ctrl stop" type="button" title="停止执行（停止后可直接继续输入）" @click="chat.abort()">■ 停止</button>
     <button v-if="state === 'paused'" class="ctrl resume" type="button" title="聚焦输入区，发送消息即继续执行" @click="onResume">▶ 继续</button>
-    <!-- 方案 D：追加预算继续（现有上限 ×2 后自动发送「继续」） -->
-    <button v-if="state === 'degraded'" class="ctrl resume" type="button" title="预算上限 ×2（下一轮生效）并自动继续任务" @click="chat.extendBudgetAndContinue(2)">✚ 追加预算继续</button>
-    <button v-if="state === 'degraded'" class="ctrl extend" type="button" title="预算上限 ×5（下一轮生效）并自动继续任务" @click="chat.extendBudgetAndContinue(5)">×5</button>
+    <!-- 方案 D：追加预算继续（给本次任务追加 2 份额度后自动发送「继续」） -->
+    <button v-if="state === 'degraded'" class="ctrl resume" type="button" title="追加 2 份额度（仅本次任务，立即生效）并自动继续任务" @click="chat.extendBudgetAndContinue(2)">✚ 追加预算继续</button>
+    <button v-if="state === 'degraded'" class="ctrl extend" type="button" title="追加 5 份额度（仅本次任务，立即生效）并自动继续任务" @click="chat.extendBudgetAndContinue(5)">×5</button>
   </div>
 </template>
 

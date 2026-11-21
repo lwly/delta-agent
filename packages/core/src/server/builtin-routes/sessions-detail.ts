@@ -191,6 +191,24 @@ export function appendSessionDetailBuiltinRoutes(routeTable: RouteDef[], ctx: Bu
     },
     {
       method: 'POST',
+      pattern: 'api/sessions/:id/budget/extend',
+      auth: 'token',
+      permission: 'write',
+      description: '方案 D 追加本次任务预算额度（×N 份，仅影响该会话当前任务，不写 settings）',
+      handler: async ({ res, readBody, params }) => {
+        const sessionId = params.id!;
+        if (!service.getSession(sessionId)) return err(res, 404, '会话不存在');
+        const body = await readBody();
+        const multiply = Number(body.multiply ?? 2);
+        try {
+          return json(res, 200, { ok: true, ...hub.extendTaskBudget(sessionId, multiply) });
+        } catch (e) {
+          return err(res, 400, (e as Error).message);
+        }
+      },
+    },
+    {
+      method: 'POST',
       pattern: 'api/sessions/:id/fork',
       auth: 'token',
       permission: 'write',

@@ -398,7 +398,7 @@ describe('settings/budget 端点', () => {
     }
   });
 
-  it('POST /api/settings/budget/extend：现有上限乘以 multiply 持久化；非法 multiply 400', async () => {
+  it('POST /api/sessions/:id/budget/extend：会话级追加额度、不写全局 settings；非法 multiply 400 / 未知会话 404', async () => {
     const home3 = await fs.mkdtemp(path.join(os.tmpdir(), 'yz-budget-ext-'));
     const hub3 = new SessionHub({ service, registry: new ToolRegistry(), resolveProvider: async () => provider });
     const srv3 = createWebServer({
@@ -420,21 +420,62 @@ describe('settings/budget 端点', () => {
       return { status: res.status, json: (await res.json().catch(() => ({}))) as Record<string, unknown> };
     };
     try {
-      // 无既有设置 → 按默认翻倍（200k×2 / $0.7×2）
-      const e1 = await call('POST', '/api/settings/budget/extend', { multiply: 2 });
+      // 无既有任务账本 → 按 settings 的一份额度 ×multiply（默认 200k / $0.7，×2）
+      const e1 = await call('POST', `/api/sessions/${sessionId}/budget/extend`, { multiply: 2 });
       expect(e1.status).toBe(200);
-      expect(e1.json).toMatchObject({ ok: true, maxTokens: 400_000, maxCostUsd: 1.4 });
-      // 既有设置上继续追加 ×3
-      const e2 = await call('POST', '/api/settings/budget/extend', { multiply: 3 });
-      expect(e2.json).toMatchObject({ ok: true, maxTokens: 1_200_000 });
-      expect(e2.json.maxCostUsd).toBeCloseTo(4.2, 6);
-      // 非法 multiply → 400
-      const bad = await call('POST', '/api/settings/budget/extend', { multiply: -1 });
-      expect(bad.status).toBe(400);
+      expect(e1.json).toMatchObject({ ok: true, maxTokens: 400_000, usedTokens: 0, usedCostUsd: 0 });
+      expect(e1.json.maxCostUsd).toBeCloseTo(1.4, 6);
+      // 全局 settings 不被污染（原实现把 200k 写成了 400k，影响所有会话与后续任务）
+      const g = await call('GET', '/api/settings/budget');
+      expect(g.json.maxTokens).toBeUndefined();
+      expect(g.json.maxCostUsd).toBeUndefined();
+      // 旧端点已下线
+      expect((await call('POST', '/api/settings/budget/extend', { multiply: 2 })).status).toBe(404);
+      // 未知会话 404；非法 multiply 400
+      expect((await call('POST', '/api/sessions/no-such/budget/extend', { multiply: 2 })).status).toBe(404);
+      expect((await call('POST', `/api/sessions/${sessionId}/budget/extend`, { multiply: -1 })).status).toBe(400);
+      expect((await call('POST', `/api/sessions/${sessionId}/budget/extend`, { multiply: 101 })).status).toBe(400);
     } finally {
       srv3.close();
       await fs.rm(home3, { recursive: true, force: true });
     }
+  });
+
+  it('追加额度后「继续」复用同一任务账本：累计接着算，不从 0 重烧', async () => {
+    // 每轮固定 20 in / 8 out；任务账本 100 tokens → 第 5 轮轮首触发降级
+    const script = [1, 2, 3, 4].map((i) => ({ toolCalls: [{ id: `c${i}`, name: 'no_such_tool', argsJson: '{}' }] }));
+    const p = new MockProvider([...script, { text: '降级收尾' }, { toolCalls: [{ id: 'c5', name: 'no_such_tool', argsJson: '{}' }] }, { text: '续跑收尾' }]);
+    const hubX = new SessionHub({
+      service,
+      registry: new ToolRegistry(),
+      resolveProvider: async () => p,
+      resolveBudgetConfig: () => ({ maxTokens: 100, maxCostUsd: 100 }),
+      // 关掉任务结束的记忆提炼：它会额外消费 script 条目（同一 MockProvider）
+      autoDistill: false,
+    });
+    const events: Array<Record<string, unknown>> = [];
+    hubX.subscribe(sessionId, (ev) => events.push(ev as unknown as Record<string, unknown>));
+
+    await hubX.send(sessionId, '跑个长任务');
+    const first = events.filter((e) => e.type === 'budget_degraded');
+    expect(first).toHaveLength(1);
+    // 降级提示在“跨过 100% 的那一轮之前”取快照：4 轮 × 28 = 112
+    expect(String(first[0]!.summary)).toContain('本次任务累计 Token: 112 / 100');
+
+    // 追加 0.2 份额度：上限 = 已用 140（含降级后那一轮）+ 100 × 0.2 = 160
+    const ext = hubX.extendTaskBudget(sessionId, 0.2);
+    expect(ext).toMatchObject({ usedTokens: 140, maxTokens: 160 });
+    expect(ext.maxCostUsd).toBeCloseTo(ext.usedCostUsd + 20, 6); // 已用费用 + $100 × 0.2
+
+    await hubX.send(sessionId, '继续');
+    const second = events.filter((e) => e.type === 'budget_degraded');
+    expect(second).toHaveLength(2);
+    // 168 = 上一轮 140 + 本轮 28：账本续接（若从 0 重烧，这里只会是 28）
+    expect(String(second[1]!.summary)).toContain('本次任务累计 Token: 168 / 160');
+
+    const ext2 = hubX.extendTaskBudget(sessionId, 1);
+    expect(ext2.usedTokens).toBe(196); // 168 + 降级后那一轮 28
+    expect(ext2.maxTokens).toBe(296); // 196 + 100 × 1
   });
 
   it('GET /api/running-sessions 返回 ids + projects（无运行会话时均为空数组）', async () => {

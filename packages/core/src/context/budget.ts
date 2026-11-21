@@ -51,6 +51,17 @@ export class BudgetManager {
     return this.state.usedInputTokens + this.state.usedOutputTokens;
   }
 
+  /**
+   * 方案 D 追加额度：抬高上限并清空告警水位（新上限下 50/80/100% 重新生效）。
+   * 只改上限、不动已用量——「追加」是给本次任务补额度，不是把已花掉的部分退回去；
+   * 具体抬高到多少由调用方算（hub.extendTaskBudget：已用 + 一份额度 × 份数）。
+   */
+  raiseLimits(limits: { maxTokens?: number; maxCostUsd?: number }): void {
+    if (limits.maxTokens !== undefined) this.config.maxTokens = Math.max(0, Math.round(limits.maxTokens));
+    if (limits.maxCostUsd !== undefined) this.config.maxCostUsd = Math.max(0, limits.maxCostUsd);
+    this.alertedLevel = 0;
+  }
+
   /** 0..1 fraction of token budget consumed. */
   usedTokenPct(): number {
     return this.config.maxTokens > 0 ? this.usedTokens() / this.config.maxTokens : 0;
@@ -120,9 +131,9 @@ export class BudgetManager {
     const t = this.usedTokens();
     return [
       mode === 'degraded' ? '预算耗尽，已降级续跑（子代理停用、单轮输出限长）。' : '预算耗尽，任务已安全停止。',
-      // 「累计」口径：input+output 按轮累加（非上下文占用，上下文另有 compaction 管理）
-      `累计 Token: ${t.toLocaleString()} / ${this.config.maxTokens.toLocaleString()} (${(this.usedTokenPct() * 100).toFixed(1)}%)`,
-      `累计费用: $${this.state.usedCostUsd.toFixed(4)} / $${this.config.maxCostUsd.toFixed(2)}`,
+      // 「本次任务」口径：追加额度后继续跑仍算同一任务（hub 任务账本续接），非上下文占用
+      `本次任务累计 Token: ${t.toLocaleString()} / ${this.config.maxTokens.toLocaleString()} (${(this.usedTokenPct() * 100).toFixed(1)}%)`,
+      `本次任务累计费用: $${this.state.usedCostUsd.toFixed(4)} / $${this.config.maxCostUsd.toFixed(2)}`,
     ].join('\n');
   }
 

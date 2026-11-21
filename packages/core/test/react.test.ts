@@ -115,10 +115,11 @@ describe('runReAct', () => {
       { toolCalls: [{ id: 'c1', name: 'list_dir', argsJson: '{}' }], usage: { input: 999_999, output: 5 } },
       { text: '收尾总结：已完成勘察', usage: { input: 50, output: 10 } },
     ]);
+    const budget = new BudgetManager({ maxTokens: 1_000_000, maxCostUsd: 1000 });
     const events = await collect(
       runReAct(
         makeCtx(provider, {
-          budget: new BudgetManager({ maxTokens: 1_000_000, maxCostUsd: 1000 }),
+          budget,
           toolContext: { ...makeCtx(provider).toolContext, projectRoot: tmpRoot },
         }),
         [],
@@ -137,6 +138,8 @@ describe('runReAct', () => {
     const done = events.find((e): e is Extract<AgentEvent, { type: 'done' }> => e.type === 'done')!;
     expect(done.usage.inputTokens).toBe(999_999 + 50);
     expect(done.usage.outputTokens).toBe(5 + 10);
+    // 收尾轮也计入预算：预算累计与 done.usage 同口径（此前少一整轮，账实不符）
+    expect(budget.usedTokens()).toBe(done.usage.inputTokens + done.usage.outputTokens);
   });
 
   it('emits a wrap-up summary after maxTurns is exhausted', async () => {

@@ -251,6 +251,22 @@ export function createDecisionWaiter<T>(
   });
 }
 
+/**
+ * 方案 D 任务级预算账本条目（进程内）。
+ * - budget：本次任务的 BudgetManager 实例，追加额度后续跑直接复用（累计不归零）
+ * - baseTokens/baseCostUsd：本次任务开始时 settings 解析出的「一份」额度；追加按份数计，
+ *   不随追加次数复利膨胀（连点两次 ×2 仍是两份，不是四份）
+ * - degraded：本轮以预算耗尽降级收尾，等待「追加预算继续」
+ * - resume：已追加额度，下一次 send 复用本账本续跑
+ */
+interface TaskBudgetEntry {
+  budget: BudgetManager;
+  baseTokens: number;
+  baseCostUsd: number;
+  degraded: boolean;
+  resume: boolean;
+}
+
 export class SessionHub {
   /** F-27：已触发 SessionStart 的会话（每会话一次） */
   private readonly sessionStarted = new Set<string>();
@@ -260,6 +276,11 @@ export class SessionHub {
   private running = new Map<string, { ac: AbortController; startedAt: number }>();
   /** 会话级权限模式覆盖（未设置的会话回退 deps.permissionMode / default） */
   private readonly sessionPermissionModes = new Map<string, PermissionMode>();
+  /**
+   * 方案 D：任务级预算账本（进程内，不新增 DB 表——与 QuotaStore 同一取舍）。
+   * 与 QuotaStore 分工：QuotaStore 判跨任务的会话成本配额，这里只承接本次任务的续跑额度。
+   */
+  private readonly taskBudgets = new Map<string, TaskBudgetEntry>();
 
   constructor(private readonly deps: SessionHubDeps) {}
 
@@ -388,6 +409,47 @@ export class SessionHub {
       this.publish(sessionId, { type: 'state', running: false, paused: true });
     }
     return ok;
+  }
+
+  /**
+   * 方案 D：给「本次任务」追加预算额度（Web「✚ 追加预算继续」）。
+   *
+   * 语义（修正原实现「乘全局 settings.json 上限」的三处问题）：
+   *  - 只作用于该会话的当前任务：不写 settings，不影响其它会话与后续任务；
+   *  - 追加的是**额度份数**：新上限 = 已用 + 一份额度 × multiply，
+   *    所以「×2」总能换来两份完整的新额度，已消耗的部分不会白占新上限；
+   *  - 置 resume：下一次 send 复用同一 BudgetManager，累计从已用接着算（不再从 0 重烧）。
+   *
+   * 当前没有任务账本时（如 serve 重启后）按 settings 新建一份，等价于给下一条消息抬高上限。
+   * @throws RangeError multiply 不在 (0, 100]
+   */
+  extendTaskBudget(
+    sessionId: string,
+    multiply: number,
+  ): { maxTokens: number; maxCostUsd: number; usedTokens: number; usedCostUsd: number } {
+    if (!Number.isFinite(multiply) || multiply <= 0 || multiply > 100) {
+      throw new RangeError('multiply 必须是 (0, 100] 内的数值');
+    }
+    let entry = this.taskBudgets.get(sessionId);
+    if (!entry) {
+      const budget = new BudgetManager(this.deps.resolveBudgetConfig?.() ?? {});
+      entry = {
+        budget,
+        baseTokens: budget.config.maxTokens,
+        baseCostUsd: budget.config.maxCostUsd,
+        degraded: false,
+        resume: false,
+      };
+    }
+    const usedTokens = entry.budget.usedTokens();
+    const usedCostUsd = entry.budget.state.usedCostUsd;
+    const maxTokens = usedTokens + Math.round(entry.baseTokens * multiply);
+    const maxCostUsd = usedCostUsd + entry.baseCostUsd * multiply;
+    entry.budget.raiseLimits({ maxTokens, maxCostUsd });
+    entry.degraded = false;
+    entry.resume = true;
+    this.taskBudgets.set(sessionId, entry);
+    return { maxTokens, maxCostUsd, usedTokens, usedCostUsd };
   }
 
   private publish(sessionId: string, ev: HubEvent): void {
@@ -777,8 +839,19 @@ export class SessionHub {
         void this.deps.hooks.emit('SessionStart', { sessionId, projectId: session.project_id });
       }
 
-      // 会话预算：优先 settings 解析器（设置页可改，下一轮生效），缺省默认 200k / $0.7
-      budget = new BudgetManager(this.deps.resolveBudgetConfig?.() ?? {});
+      // 会话预算：优先 settings 解析器（设置页可改，下一轮生效），缺省默认 200k / $0.7。
+      // 方案 D：追加额度后的「继续」复用同一份任务账本（累计从已用接着算）；其余情况
+      // 每条用户消息都是新任务 → 新 BudgetManager（已用归零、上限回 settings 口径）。
+      const prevTask = this.taskBudgets.get(sessionId);
+      const resumeTask = prevTask?.resume === true ? prevTask : undefined;
+      budget = resumeTask ? resumeTask.budget : new BudgetManager(this.deps.resolveBudgetConfig?.() ?? {});
+      this.taskBudgets.set(sessionId, {
+        budget,
+        baseTokens: resumeTask ? resumeTask.baseTokens : budget.config.maxTokens,
+        baseCostUsd: resumeTask ? resumeTask.baseCostUsd : budget.config.maxCostUsd,
+        degraded: false,
+        resume: false,
+      });
       const windowTokens = this.getWindowTokens();
 
       // E-1 子代理模型路由：命中 F-32 routing 的 subagent 规则时子代理走小模型（省 token）；
@@ -1068,6 +1141,12 @@ export class SessionHub {
           case 'compact_done':
             service.recordCompaction(sessionId, ev.beforeTokens, ev.afterTokens, '');
             break;
+          case 'budget_degraded': {
+            // 方案 D：本轮以预算耗尽降级收尾——账本留到任务结束，允许「追加预算继续」续上
+            const entry = this.taskBudgets.get(sessionId);
+            if (entry) entry.degraded = true;
+            break;
+          }
           default:
             break;
         }
@@ -1104,6 +1183,9 @@ export class SessionHub {
       // F-58：运行结束透传给调度层（design-f58 §13 插入点）——只复用本作用域既有的
       // runError / abort 信号 / durationMs 三个值，零新增判定；放在 finally 末尾，
       // 调度层回调里再次 hub.send（pumpDigest）时 running 槽位已释放，不会 409 自锁
+      // 方案 D：任务收尾——未因预算耗尽降级的账本不留给下一条消息（新任务从 settings 重新起算）
+      const finishedTask = this.taskBudgets.get(sessionId);
+      if (finishedTask && !finishedTask.degraded) this.taskBudgets.delete(sessionId);
       try {
         // T7：成本快照（budget 可能未创建——前置拒绝路径直接跳过）
         runCostUsd = budget?.state.usedCostUsd ?? 0;

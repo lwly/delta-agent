@@ -82,29 +82,7 @@ export function appendSettingsBudgetBuiltinRoutes(routeTable: RouteDef[], ctx: B
         }
       },
     },
-    {
-      method: 'POST',
-      pattern: 'api/settings/budget/extend',
-      auth: 'token',
-      permission: 'write',
-      description: '预算追加倍数（方案 D）',
-      handler: async ({ res, readBody }) => {
-        const body = await readBody();
-        const multiply = Number(body.multiply ?? 2);
-        if (!Number.isFinite(multiply) || multiply <= 0 || multiply > 100) {
-          return err(res, 400, 'multiply 必须是 (0, 100] 内的数值');
-        }
-        const home = settingsHome();
-        const cur = readBudgetSetting(home);
-        const next = writeBudgetSetting(
-          {
-            maxTokens: Math.round((cur.maxTokens ?? DEFAULT_SESSION_BUDGET.maxTokens) * multiply),
-            maxCostUsd: (cur.maxCostUsd ?? DEFAULT_SESSION_BUDGET.maxCostUsd) * multiply,
-          },
-          home,
-        );
-        return json(res, 200, { ok: true, ...next });
-      },
-    },
+    // 方案 D「追加预算」已迁到会话级：POST /api/sessions/:id/budget/extend
+    // （原 POST /api/settings/budget/extend 会把全局上限乘 N 并持久化，污染其它会话与后续任务）
   );
 }

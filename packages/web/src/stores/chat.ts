@@ -320,7 +320,7 @@ export const useChatStore = defineStore('chat', {
           const tokenTrigger = tokenUsage >= threshold ? '（触发告警）' : '';
           const costTrigger = costUsage >= threshold ? '（触发告警）' : '';
           // 同 tag 替换：50% → 80% → 100% 逐级触发时只保留最新一条，不堆叠历史告警
-          this.notice(`⚠ 预算告警（${level}%）：累计 token ${tokenPct}%${tokenTrigger} / 累计费用 ${costPct}%${costTrigger}`, 'budget_alert');
+          this.notice(`⚠ 预算告警（${level}%）：本次任务 token ${tokenPct}%${tokenTrigger} / 费用 ${costPct}%${costTrigger}`, 'budget_alert');
           break;
         }
         case 'budget_exhausted':
@@ -566,12 +566,13 @@ export const useChatStore = defineStore('chat', {
         this.notice(`✘ ${(e as Error).message}`);
       }
     },
-    /** 方案 D：追加预算（默认翻倍）并自动发送「继续」触发下一轮运行 */
+    /** 方案 D：给本次任务追加预算额度（默认 2 份）并自动发送「继续」续跑 */
     async extendBudgetAndContinue(multiply = 2) {
+      if (!this.sessionId) return;
       try {
-        const r = await api.extendBudget(multiply);
+        const r = await api.extendBudget(this.sessionId, multiply);
         this.notice(
-          `✚ 预算已追加 ×${multiply}：token 上限 ${r.maxTokens?.toLocaleString() ?? '默认'} / 费用上限 $${r.maxCostUsd ?? '默认'}，正在继续…`,
+          `✚ 已追加 ×${multiply} 份额度：上限 ${r.maxTokens.toLocaleString()}（已用 ${r.usedTokens.toLocaleString()}）/ 费用上限 $${r.maxCostUsd.toFixed(2)}，正在继续…`,
         );
         await this.send('继续');
       } catch (e) {
