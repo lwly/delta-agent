@@ -3,7 +3,7 @@
  * - 路由声明字段（auth token / permission read，对齐 sessions 只读路由口径）
  * - handler：200 snake_case 结构（categories 恒 5 项）/ 404（session not found）
  * - hub.getContextBreakdown memo：同输入命中返回同一结果对象；输入变化（新增消息）自然失效
- * - window_fallback：引擎未提供 windowTokens → 回落 DEFAULT_WINDOW_TOKENS 并标注
+ * - 未提供 windowTokens 时，hub 使用其默认值而不标记为引擎回退
  */
 import { describe, expect, it, beforeEach, afterEach } from 'vitest';
 import { promises as fs } from 'node:fs';
@@ -146,13 +146,13 @@ describe('F-60 GET /api/sessions/:id/context', () => {
     expect(r.json.error).toBe('session not found');
   });
 
-  it('windowTokens 未注入 → 回落 DEFAULT_WINDOW_TOKENS 并置 window_fallback', async () => {
+  it('windowTokens 未注入 → 使用 hub 默认值且不标记 window_fallback', async () => {
     await startServer();
     const sessionId = service.listSessions(service.listProjects()[0]!.id)[0]!.id;
     const r = await api(`/api/sessions/${sessionId}/context`);
     expect(r.status).toBe(200);
     expect(r.json.window_tokens).toBe(DEFAULT_WINDOW_TOKENS);
-    expect(r.json.window_fallback).toBe(true);
+    expect(r.json.window_fallback).toBe(false);
   });
 });
 
