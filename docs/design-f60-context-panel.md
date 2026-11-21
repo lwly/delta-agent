@@ -15,6 +15,10 @@
 3. **复用 buildDebugReport 的边界**：`prompt/debug.ts` 的 `buildDebugReport` 输入是 `AssembleSplitResult`（split-assembler 产物），其 `sections[]` 已含逐段 id/title/kind/tokens。复用方式：breakdown 走**同一 assemble 路径**拿到 sections，按 layer id 聚合出「系统提示词」（identity/environment/project/expert/memory/session）与「技能」（skills 段）；工具段（tools）的 tokens 不直接采用（混合口径），以逐工具估算为准，两侧差值控制在 2% 误差容忍内。
 4. **两端一致性**：Web 走 REST，CLI 进程内直调，但两者必须调用**同一个 core 纯函数** `computeContextBreakdown`，只是输入收集方不同（hub 收集 / CLI app.tsx 收集），从机制上保证数字一致。
 
+### 1.1.1 已实现补充
+
+Web 最大上下文长度可在 300K、600K、1M 三档间调整，默认 300K；配置写入 `~/.delta/settings.json`，下一轮运行生效，并同时用于 prompt、压缩阈值与用量分母。此设置不会突破模型原生上下文限制，所选档位应与当前模型匹配。CLI 未接入该设置，继续使用原有默认值。
+
 ### 1.2 模块放置与数据流
 
 ```
@@ -69,7 +73,8 @@ CLI: /context → 一次性渲染 Ink 面板
 | `packages/web/src/stores/contextUsage.test.ts` | 新建 | store 拉取/刷新/错误态单测（TMP 三件套） |
 | `packages/web/src/components/ContextUsageButton.vue` | 新建 | 底栏圆形常显按钮：百分比文本、≥80% 橙 / ≥95% 红、tooltip、窄屏只显色环（Q4） |
 | `packages/web/src/components/ContextUsageModal.vue` | 新建 | ModalShell 薄壳（参照 UsageModal.vue 模式） |
-| `packages/web/src/components/settings/ContextUsagePanel.vue` | 新建 | 弹窗内容面板：大号百分比、已使用 X / Y、5 色分段进度条、分类明细可展开、底部「{windowTokens/1000}K 上下文 · 默认」 |
+| `packages/web/src/components/settings/ContextUsagePanel.vue` | 新建 | 弹窗内容面板：大号百分比、已使用 X / Y、5 色分段进度条、分类明细可展开、底部最大上下文长度档位 |
+| `packages/core/src/server/settings-store.ts` / `settings-budget.ts` | 修改 | 持久化并校验 300K / 600K / 1M 三档最大上下文长度 |
 | `packages/web/src/views/WorkbenchView.vue` | 修改 | composer 底栏挂载 ContextUsageButton + Modal |
 
 ### cli（/context 命令 + 面板）

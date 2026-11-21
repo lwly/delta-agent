@@ -17,6 +17,9 @@ export interface BudgetSetting {
   maxCostUsd?: number;
 }
 
+export const CONTEXT_WINDOW_OPTIONS = [300_000, 600_000, 1_000_000] as const;
+export const DEFAULT_CONTEXT_WINDOW_TOKENS = CONTEXT_WINDOW_OPTIONS[0];
+
 function settingsFile(homeDir: string = os.homedir()): string {
   return path.join(userConfigDir(homeDir), FILES.settings);
 }
@@ -83,4 +86,28 @@ export function writeBudgetSetting(
   mkdirSync(path.dirname(file), { recursive: true });
   writeFileSync(file, `${JSON.stringify(all, null, 2)}\n`, 'utf-8');
   return next;
+}
+
+/** Read the configured maximum context window, defaulting to 300K. */
+export function readContextWindowSetting(homeDir: string = os.homedir()): number {
+  const value = readSettings(homeDir).contextWindowTokens;
+  return typeof value === 'number' && CONTEXT_WINDOW_OPTIONS.includes(value as (typeof CONTEXT_WINDOW_OPTIONS)[number])
+    ? value
+    : DEFAULT_CONTEXT_WINDOW_TOKENS;
+}
+
+/** Persist one of the supported context window sizes without disturbing other settings. */
+export function writeContextWindowSetting(
+  value: number,
+  homeDir: string = os.homedir(),
+): number {
+  if (!CONTEXT_WINDOW_OPTIONS.includes(value as (typeof CONTEXT_WINDOW_OPTIONS)[number])) {
+    throw new Error(`contextWindowTokens 必须为 ${CONTEXT_WINDOW_OPTIONS.join('、')} 之一`);
+  }
+  const all = readSettings(homeDir);
+  all.contextWindowTokens = value;
+  const file = settingsFile(homeDir);
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, `${JSON.stringify(all, null, 2)}\n`, 'utf-8');
+  return value;
 }

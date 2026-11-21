@@ -79,8 +79,10 @@ export interface SessionHubDeps {
   resolveProvider: () => Promise<LLMProvider>;
   /** 默认模型（会话未指定时） */
   defaultModel?: string;
-  /** 上下文窗口（默认 200k） */
+  /** 固定上下文窗口（未提供 resolveWindowTokens 时使用；默认 200k） */
   windowTokens?: number;
+  /** 上下文窗口动态解析器（设置变化后下一轮运行生效） */
+  resolveWindowTokens?: () => number;
   maxTurns?: number;
   /** Skill 两阶段加载 runtime（注入每次运行的 ToolContext.skills） */
   skills?: SkillRuntime;
@@ -777,6 +779,7 @@ export class SessionHub {
 
       // 会话预算：优先 settings 解析器（设置页可改，下一轮生效），缺省默认 200k / $0.7
       budget = new BudgetManager(this.deps.resolveBudgetConfig?.() ?? {});
+      const windowTokens = this.getWindowTokens();
 
       // E-1 子代理模型路由：命中 F-32 routing 的 subagent 规则时子代理走小模型（省 token）；
       // 规则缺失 / 目标 provider 不可用 → 回退会话主模型（与 routeAux 降级语义一致）。
@@ -828,6 +831,7 @@ export class SessionHub {
         session.model || this.deps.defaultModel || defaultModelFor(provider.id),
         runRegistry.definitions(),
         expert,
+        windowTokens,
       );
       let askSeq = 0; // 本轮 ask_user 递增序号（配合时间戳保证每次提问 id 唯一）
 
@@ -929,7 +933,7 @@ export class SessionHub {
                   model: subagentModel || session.model || this.deps.defaultModel || defaultModelFor(provider.id),
                   budget,
                   budgetConfig: budget.config,
-                  windowTokens: this.deps.windowTokens ?? 200_000,
+                  windowTokens,
                   depth: 0,
                 },
               }),
@@ -939,7 +943,7 @@ export class SessionHub {
         budgetDegrade: true,
         // F-42：压缩摘要路由目标（undefined = 跟随主模型）
         summarizeRoute,
-        windowTokens: this.deps.windowTokens ?? 200_000,
+        windowTokens,
         plan: this.deps.plan,
         tasks: service.tasks,
         // F-14 计划确认流：Web 端回填决策（挂起等待，事件实时推送）；multi-agent 与 plan-execute 同源支持
@@ -1175,6 +1179,7 @@ export class SessionHub {
     if (!pair) throw new Error('session not found');
     const { session, project } = pair;
     const workRoot = resolveWorkRoot(session, project.root_path);
+    const windowTokens = this.getWindowTokens();
     // F-39：专家解析与 send() 同源（包丢失 → 无专家运行，AC-9 降级）
     const expert: ExpertRecord | undefined = session.expert
       ? await this.expertStoreFor(workRoot).get(session.expert)
@@ -1201,10 +1206,10 @@ export class SessionHub {
       session.model || this.deps.defaultModel || 'delta-default',
       runRegistry.definitions(),
       expert,
+      windowTokens,
     );
     return {
-      // 0 = 引擎未提供 → 纯函数回落 DEFAULT_WINDOW_TOKENS 并置 window_fallback（与 compaction 同源）
-      windowTokens: this.deps.windowTokens ?? 0,
+      windowTokens,
       messages: this.deps.service.getHistory(sessionId),
       tools: runRegistry
         .definitions()
@@ -1223,6 +1228,7 @@ export class SessionHub {
     model: string,
     tools: Array<{ name: string; description: string; parameters: Record<string, unknown> }>,
     expert?: ExpertRecord,
+    windowTokens = this.getWindowTokens(),
   ): Promise<import('../prompt/split-assembler.js').AssembleSplitResult> {
     const { promises: fs } = await import('node:fs');
     const assembler = new SplitPromptAssembler();
@@ -1252,7 +1258,7 @@ export class SessionHub {
         cwd: projectRoot,
         now: new Date(),
         model,
-        contextWindow: this.deps.windowTokens ?? DEFAULT_WINDOW_TOKENS,
+        contextWindow: windowTokens,
       },
     });
     return assembler.assemble(ctx);
@@ -1264,10 +1270,15 @@ export class SessionHub {
     model: string,
     tools: Array<{ name: string; description: string; parameters: Record<string, unknown> }>,
     expert?: ExpertRecord,
+    windowTokens = this.getWindowTokens(),
   ): Promise<{ staticText: string; dynamicText: string }> {
-    const split = await this.assembleSplit(projectRoot, model, tools, expert);
+    const split = await this.assembleSplit(projectRoot, model, tools, expert, windowTokens);
     const final = new PromptBuilder().build(split);
     return { staticText: final.staticText, dynamicText: final.dynamicText };
+  }
+
+  private getWindowTokens(): number {
+    return this.deps.resolveWindowTokens?.() ?? this.deps.windowTokens ?? DEFAULT_WINDOW_TOKENS;
   }
 }
 

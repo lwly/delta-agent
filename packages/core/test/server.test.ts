@@ -381,6 +381,17 @@ describe('settings/budget 端点', () => {
       // 非法值 → 400
       const bad = await call('PUT', '/api/settings/budget', { maxTokens: -5 });
       expect(bad.status).toBe(400);
+
+      const contextDefault = await call('GET', '/api/settings/context-window');
+      expect(contextDefault.status).toBe(200);
+      expect(contextDefault.json).toMatchObject({
+        contextWindowTokens: 300_000,
+        options: [300_000, 600_000, 1_000_000],
+      });
+      const contextSaved = await call('PUT', '/api/settings/context-window', { contextWindowTokens: 600_000 });
+      expect(contextSaved).toMatchObject({ status: 200, json: { ok: true, contextWindowTokens: 600_000 } });
+      expect((await call('GET', '/api/settings/context-window')).json.contextWindowTokens).toBe(600_000);
+      expect((await call('PUT', '/api/settings/context-window', { contextWindowTokens: 400_000 })).status).toBe(400);
     } finally {
       srv2.close();
       await fs.rm(home2, { recursive: true, force: true });
@@ -446,6 +457,34 @@ describe('settings/budget 端点', () => {
     } finally {
       srv4.close();
     }
+  });
+});
+
+describe('memory batch actions', () => {
+  it('批量采纳、拒绝及恢复待确认记忆', async () => {
+    const approved = service.memory.save({
+      scope: 'global', kind: 'fact', content: 'bulk approve fixture', source: 'auto-distill', status: 'pending',
+    }).id;
+    const rejected = service.memory.save({
+      scope: 'global', kind: 'fact', content: 'bulk reject fixture', source: 'auto-distill', status: 'pending',
+    }).id;
+
+    const approveResult = await api('POST', '/api/memory/batch', { action: 'approve', ids: [approved] });
+    expect(approveResult.json).toMatchObject({ ok: true, results: [{ id: approved, ok: true }] });
+    expect(service.memory.get(approved)?.status).toBe('confirmed');
+
+    const rejectResult = await api('POST', '/api/memory/batch', { action: 'reject', ids: [rejected] });
+    expect(rejectResult.json).toMatchObject({ ok: true, results: [{ id: rejected, ok: true }] });
+    expect(service.memory.get(rejected)?.deleted_at).not.toBeNull();
+
+    const restoreResult = await api('POST', '/api/memory/batch', { action: 'restore', ids: [rejected] });
+    expect(restoreResult.json).toMatchObject({ ok: true, results: [{ id: rejected, ok: true }] });
+    expect(service.memory.get(rejected)?.deleted_at).toBeNull();
+  });
+
+  it('拒绝无效操作和空 ID 列表', async () => {
+    expect((await api('POST', '/api/memory/batch', { action: 'delete', ids: ['x'] })).status).toBe(400);
+    expect((await api('POST', '/api/memory/batch', { action: 'approve', ids: [] })).status).toBe(400);
   });
 });
 

@@ -20,7 +20,7 @@ import { ProviderManager } from '../llm/manager.js';
 import { SessionService, resolveProviderFromEnv } from '../session/service.js';
 import { ToolRegistry } from '../tools/registry.js';
 import { createSkillRuntime, SessionHub } from './hub.js';
-import { readBudgetSetting } from './settings-store.js';
+import { readBudgetSetting, readContextWindowSetting } from './settings-store.js';
 import { createWebServer } from './http.js';
 import { TerminalManager } from './terminal.js';
 import { BackgroundTaskManager } from '../session/background-tasks.js';
@@ -189,6 +189,7 @@ export async function createServeRuntime(opts: ServeRuntimeOptions = {}): Promis
     resolveProvider: () => resolveProviderFromEnv(undefined), // env → 存储配置，设置页修改后即时生效
     // 会话预算：每轮运行即时读取 settings.json（设置页修改后下一轮生效）
     resolveBudgetConfig: () => readBudgetSetting(),
+    resolveWindowTokens: () => readContextWindowSetting(),
     // F-32 模型路由：路由规则每次运行即时读取（settings 修改后生效）；目标 provider 走同一解析链
     modelRouter: new ModelRouter(),
     resolveProviderById: (id) => resolveProviderFromEnv(id),

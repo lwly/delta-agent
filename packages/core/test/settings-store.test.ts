@@ -2,7 +2,13 @@ import { describe, expect, it, beforeEach, afterEach } from 'vitest';
 import { promises as fs } from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { readBudgetSetting, writeBudgetSetting } from '../src/server/settings-store.js';
+import {
+  DEFAULT_CONTEXT_WINDOW_TOKENS,
+  readBudgetSetting,
+  readContextWindowSetting,
+  writeBudgetSetting,
+  writeContextWindowSetting,
+} from '../src/server/settings-store.js';
 import { readFileSync } from 'node:fs';
 
 let home = '';
@@ -21,6 +27,21 @@ afterEach(async () => {
 describe('server/settings-store（会话预算设置）', () => {
   it('空配置读取 → 空对象（回退默认）', () => {
     expect(readBudgetSetting(home)).toEqual({});
+  });
+
+  describe('server/settings-store（最大上下文长度）', () => {
+    it('默认 300K；支持档位持久化且保留其他设置', () => {
+      expect(readContextWindowSetting(home)).toBe(DEFAULT_CONTEXT_WINDOW_TOKENS);
+      writeBudgetSetting({ maxTokens: 50_000 }, home);
+      expect(writeContextWindowSetting(600_000, home)).toBe(600_000);
+      expect(readContextWindowSetting(home)).toBe(600_000);
+      expect(readBudgetSetting(home)).toEqual({ maxTokens: 50_000 });
+    });
+
+    it('拒绝不支持的上下文长度', () => {
+      expect(() => writeContextWindowSetting(400_000, home)).toThrow(/contextWindowTokens/);
+      expect(readContextWindowSetting(home)).toBe(DEFAULT_CONTEXT_WINDOW_TOKENS);
+    });
   });
 
   it('写入后可读回；其他设置键原样保留', async () => {

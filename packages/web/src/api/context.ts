@@ -36,6 +36,35 @@ export interface ContextBreakdownView {
   window_fallback: boolean;
 }
 
+export interface ContextWindowSetting {
+  contextWindowTokens: number;
+  options: number[];
+  default: number;
+}
+
+export async function fetchContextWindowSetting(): Promise<ContextWindowSetting> {
+  const res = await apiFetch('/api/settings/context-window');
+  if (!res.ok) {
+    const j = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(j.error ?? `HTTP ${res.status}`);
+  }
+  return (await res.json()) as ContextWindowSetting;
+}
+
+export async function updateContextWindowSetting(contextWindowTokens: number): Promise<number> {
+  const res = await apiFetch('/api/settings/context-window', {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ contextWindowTokens }),
+  });
+  if (!res.ok) {
+    const j = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(j.error ?? `HTTP ${res.status}`);
+  }
+  const result = (await res.json()) as { contextWindowTokens: number };
+  return result.contextWindowTokens;
+}
+
 /** 拉取当前会话上下文占用（运行中返回服务端当前快照） */
 export async function fetchContextBreakdown(sessionId: string): Promise<ContextBreakdownView> {
   const res = await apiFetch(`/api/sessions/${sessionId}/context`);

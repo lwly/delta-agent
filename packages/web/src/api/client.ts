@@ -1149,6 +1149,8 @@ export const api = {
   listMemoryTrash: () => request<MemoryItem[]>('GET', '/api/memory/trash'),
   approveMemory: (id: string) => request<{ ok: boolean }>('POST', `/api/memory/${id}/approve`),
   rejectMemory: (id: string) => request<{ ok: boolean }>('POST', `/api/memory/${id}/reject`),
+  batchMemory: (action: 'approve' | 'reject' | 'restore', ids: string[]) =>
+    request<{ ok: boolean; results: Array<{ id: string; ok: boolean }> }>('POST', '/api/memory/batch', { action, ids }),
   previewRecall: (query: string, scopes?: string[]) =>
     request<MemoryItem[]>('POST', '/api/memory/recall', { query, scopes }),
 

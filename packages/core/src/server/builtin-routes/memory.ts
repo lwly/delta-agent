@@ -7,6 +7,37 @@ export function appendMemoryBuiltinRoutes(routeTable: RouteDef[], ctx: BuiltinHt
 
   routeTable.push(
     {
+      method: 'POST',
+      pattern: 'api/memory/batch',
+      auth: 'token',
+      permission: 'write',
+      description: '批量采纳、拒绝或恢复记忆',
+      handler: async ({ res, readBody }) => {
+        const body = await readBody();
+        const action = body.action;
+        const ids = body.ids;
+        if (
+          !['approve', 'reject', 'restore'].includes(String(action)) ||
+          !Array.isArray(ids) ||
+          ids.length === 0 ||
+          ids.length > 512 ||
+          ids.some((id) => typeof id !== 'string' || !id.trim())
+        ) {
+          return err(res, 400, 'action must be approve, reject, or restore and ids must contain 1-512 ids');
+        }
+        const apply = action === 'approve'
+          ? (id: string) => mem().approve(id)
+          : action === 'reject'
+            ? (id: string) => mem().reject(id)
+            : (id: string) => mem().restore(id);
+        const results = [...new Set(ids as string[])].map((id) => ({ id, ok: apply(id) }));
+        return json(res, 200, {
+          ok: results.every((result) => result.ok),
+          results,
+        });
+      },
+    },
+    {
       method: 'GET',
       pattern: 'api/memory',
       auth: 'token',

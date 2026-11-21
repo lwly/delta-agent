@@ -1,5 +1,12 @@
 import { DEFAULT_SESSION_BUDGET } from '../../context/budget.js';
-import { readBudgetSetting, writeBudgetSetting } from '../settings-store.js';
+import {
+  CONTEXT_WINDOW_OPTIONS,
+  DEFAULT_CONTEXT_WINDOW_TOKENS,
+  readBudgetSetting,
+  readContextWindowSetting,
+  writeBudgetSetting,
+  writeContextWindowSetting,
+} from '../settings-store.js';
 import type { RouteDef } from '../routes.js';
 import type { BuiltinHttpRouteContext } from './types.js';
 import { resolveConfigHome } from './config-home.js';
@@ -9,6 +16,35 @@ export function appendSettingsBudgetBuiltinRoutes(routeTable: RouteDef[], ctx: B
   const settingsHome = () => resolveConfigHome(ctx.opts);
 
   routeTable.push(
+    {
+      method: 'GET',
+      pattern: 'api/settings/context-window',
+      auth: 'token',
+      permission: 'read',
+      description: '最大上下文长度设置读',
+      handler: async ({ res }) => json(res, 200, {
+        contextWindowTokens: readContextWindowSetting(settingsHome()),
+        options: CONTEXT_WINDOW_OPTIONS,
+        default: DEFAULT_CONTEXT_WINDOW_TOKENS,
+      }),
+    },
+    {
+      method: 'PUT',
+      pattern: 'api/settings/context-window',
+      auth: 'token',
+      permission: 'write',
+      description: '最大上下文长度设置写',
+      handler: async ({ res, readBody }) => {
+        const body = await readBody();
+        const raw = body.contextWindowTokens ?? body.context_window_tokens;
+        try {
+          const value = writeContextWindowSetting(Number(raw), settingsHome());
+          return json(res, 200, { ok: true, contextWindowTokens: value });
+        } catch (e) {
+          return err(res, 400, (e as Error).message);
+        }
+      },
+    },
     {
       method: 'GET',
       pattern: 'api/settings/budget',

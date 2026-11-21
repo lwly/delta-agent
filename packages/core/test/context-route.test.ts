@@ -35,7 +35,7 @@ let base = '';
 let service: SessionService;
 let hub: SessionHub;
 
-function startServer(opts: { windowTokens?: number } = {}): Promise<void> {
+function startServer(opts: { windowTokens?: number; resolveWindowTokens?: () => number } = {}): Promise<void> {
   return new Promise((resolve) => {
     service = new SessionService(path.join(tmp, 'db.sqlite'));
     const project = service.ensureProject(tmp);
@@ -45,6 +45,7 @@ function startServer(opts: { windowTokens?: number } = {}): Promise<void> {
       registry: new ToolRegistry(),
       resolveProvider: async () => new NoopProvider(),
       ...(opts.windowTokens !== undefined ? { windowTokens: opts.windowTokens } : {}),
+      ...(opts.resolveWindowTokens ? { resolveWindowTokens: opts.resolveWindowTokens } : {}),
     });
     server = createWebServer({ service, hub, port: 0 });
     server.listen(0, '127.0.0.1', () => {
@@ -92,6 +93,16 @@ describe('F-60 路由声明字段', () => {
 });
 
 describe('F-60 GET /api/sessions/:id/context', () => {
+  it('上下文窗口解析器更新后返回新的最大值', async () => {
+    let windowTokens = 300_000;
+    await startServer({ resolveWindowTokens: () => windowTokens });
+    const sessionId = service.listSessions(service.listProjects()[0]!.id)[0]!.id;
+
+    expect((await api(`/api/sessions/${sessionId}/context`)).json.window_tokens).toBe(300_000);
+    windowTokens = 1_000_000;
+    expect((await api(`/api/sessions/${sessionId}/context`)).json.window_tokens).toBe(1_000_000);
+  });
+
   it('200：snake_case 字段 + categories 恒 5 项 + used_tokens = 各类之和', async () => {
     await startServer({ windowTokens: 100_000 });
     const sessionId = service.listSessions(service.listProjects()[0]!.id)[0]!.id;
