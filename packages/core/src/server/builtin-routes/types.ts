@@ -2,17 +2,13 @@ import type * as http from 'node:http';
 import type { SessionHub } from '../hub.js';
 import type { SessionService } from '../../session/service.js';
 import type { CronExecutor } from '../../cron/runner.js';
-import type { Dispatcher } from '../../router/dispatcher.js';
 import type { QuotaStore } from '../../quota/store.js';
 import type { RunLog } from '../../logging/logger.js';
 import type { TerminalManager } from '../terminal.js';
 import type { BackgroundTaskManager } from '../../session/background-tasks.js';
 import type { LoadedPlugin } from '../../plugins/loader.js';
-import type { ExpertStore } from '../../experts/store.js';
 import type { ProviderManager } from '../../llm/manager.js';
 import type { BrowseDeps } from '../browse-routes.js';
-import type { DetectedAgent } from '../../external/detect.js';
-import type { upsertManualEntry, removeManualEntry, setExternalAgentModel, resolveAgentModels } from '../../external/detect.js';
 
 export type JsonWriter = (res: http.ServerResponse, code: number, body: unknown) => void;
 export type ErrWriter = (res: http.ServerResponse, code: number, message: string) => void;
@@ -22,7 +18,6 @@ export interface BuiltinHttpRouteOptions {
   cronHomeDir?: string;
   cronExecutor?: CronExecutor;
   cronStatus?: () => { running: boolean; mode: 'auto' | 'off' };
-  dispatcher?: Dispatcher;
   quota?: QuotaStore;
   runLog?: RunLog;
   backgroundTasks?: BackgroundTaskManager;
@@ -35,12 +30,6 @@ export interface BuiltinHttpRouteOptions {
   configHomeDir?: string;
   /** F-04a 设置中心 Provider（未装配则 providers / models/routing 路由不登记） */
   providers?: ProviderManager;
-  /** F-55/F-56 外部 Agent 端点注入（缺省走 detect 实现） */
-  externalDetect?: () => Promise<DetectedAgent[]>;
-  externalRegister?: typeof upsertManualEntry;
-  externalRemove?: typeof removeManualEntry;
-  externalSetModel?: typeof setExternalAgentModel;
-  externalModelsProbe?: typeof resolveAgentModels;
 }
 
 export interface BuiltinHttpRouteContext {
@@ -49,10 +38,6 @@ export interface BuiltinHttpRouteContext {
   hub: SessionHub;
   json: JsonWriter;
   err: ErrWriter;
-  /** F-39：按项目根缓存专家库（createWebServer 注入；缺省不能建带 expert 的会话） */
-  expertStoreFor?: (projectRoot: string | undefined) => ExpertStore;
-  /** F-39 import/create 后清空专家库缓存 */
-  resetExpertStores?: () => void;
   /** F-38 browse/reveal 注入 */
   browseDeps?: BrowseDeps;
 }

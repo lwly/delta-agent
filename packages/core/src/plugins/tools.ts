@@ -11,8 +11,6 @@ import { runCommandTool, runTestsTool, taskOutputTool } from '../tools/builtin/e
 import { webFetchTool, todoWriteTool, askUserTool } from '../tools/builtin/web.js';
 import { loadSkillTool, unloadSkillTool } from '../tools/builtin/skill.js';
 import { saveMemoryTool, recallMemoryTool } from '../tools/builtin/memory.js';
-import { taskTool } from '../tools/builtin/task.js';
-import { dispatchTaskTool, taskStatusTool } from '../tools/builtin/dispatch.js';
 
 const tools: AgentTool[] = [];
 const names = new Set<string>();
@@ -32,8 +30,6 @@ for (const tool of [
   runCommandTool, runTestsTool, taskOutputTool, webFetchTool, todoWriteTool, askUserTool,
   loadSkillTool, unloadSkillTool,
   saveMemoryTool, recallMemoryTool,
-  taskTool,
-  dispatchTaskTool, taskStatusTool,
 ]) {
   registerTool(tool);
 }

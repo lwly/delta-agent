@@ -4,10 +4,9 @@
  * 工具槽在 plugins/tools.ts。路由、命令、视图、服务见 glossary §13。
  */
 import type { AgentEvent, ChatMessage, MessageImage } from '@delta/shared';
-import type { RunContext } from '../engine/react.js';
-import { isExternalModel } from '../external/registry.js';
+import type { RunContext } from '../engine/direct-chat.js';
 
-export type EngineId = 'react' | 'plan-execute' | 'multi-agent' | 'external' | (string & {});
+export type EngineId = 'chat' | (string & {});
 
 export type EngineRun = (
   ctx: RunContext,
@@ -30,6 +29,7 @@ export function registeredEngineIds(): readonly EngineId[] {
 
 /** 与 hub / headless / TUI 原先的四路选择同一结果。 */
 export function resolveEngine(mode: string, model?: string | null): EngineRun {
-  if (model && isExternalModel(model)) return engines.get('external') ?? engines.get('react')!;
-  return engines.get(mode as EngineId) ?? engines.get('react')!;
+  void mode;
+  void model;
+  return engines.get('chat')!;
 }

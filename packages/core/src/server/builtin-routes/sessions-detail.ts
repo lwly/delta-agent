@@ -81,7 +81,7 @@ export function appendSessionDetailBuiltinRoutes(routeTable: RouteDef[], ctx: Bu
         const sessionId = params.id!;
         if (!service.getSession(sessionId)) return err(res, 404, 'session not found');
         const r = await hub.listBranches(sessionId);
-        return r.ok ? json(res, 200, r) : err(res, 400, r.reason);
+        return r.ok ? json(res, 200, r) : err(res, 400, r.reason ?? 'git unavailable');
       },
     },
     {
@@ -201,7 +201,7 @@ export function appendSessionDetailBuiltinRoutes(routeTable: RouteDef[], ctx: Bu
         const body = await readBody();
         const multiply = Number(body.multiply ?? 2);
         try {
-          return json(res, 200, { ok: true, ...hub.extendTaskBudget(sessionId, multiply) });
+          return json(res, 200, hub.extendTaskBudget(sessionId, multiply));
         } catch (e) {
           return err(res, 400, (e as Error).message);
         }

@@ -30,13 +30,6 @@ import { BudgetManager } from '@delta/core/budget';
 import { computeContextBreakdown } from '@delta/core/context';
 import type { SkillRuntime } from '@delta/core/skills';
 import {
-  ExpertStore,
-  readExpertsConfig,
-  isTrusted,
-  toTeamRuntime,
-  type ExpertRecord,
-} from '@delta/core/experts';
-import {
   GitIntegration,
   WorktreeManager,
   branchSwitchMessage,
@@ -102,12 +95,6 @@ export interface AppOptions {
   provider: Awaited<ReturnType<typeof resolveProviderFromEnv>>;
   /** pre-built registry（F-39 起为收窄后的视图，with MCP tools attached by the CLI entry） */
   registry?: ToolRegistry;
-  /** F-39：未收窄的完整注册表（团队成员委派基座；主理人视图不含写工具，不能作成员基座） */
-  baseRegistry?: ToolRegistry;
-  /** F-39：专家记录可变引用（/expert 就地改绑后改写并 rebuild） */
-  expertRef?: { current: ExpertRecord | null };
-  /** F-39：底栏专家标签（--expert 绑定时传入；/expert 就地改绑后由组件内 state 接管） */
-  expertLabel?: string | null;
   systemPrompt: string;
   /** M3：静态/动态分段系统提示词（优先于 systemPrompt） */
   systemPromptParts?: { staticText: string; dynamicText: string };
@@ -137,7 +124,7 @@ export interface AppOptions {
   rebuildPrompt?: () => Promise<void>;
   debugPrompt: boolean;
   maxTurns: number;
-  /** M5: 执行模式（react / plan-execute / multi-agent），默认 react */
+  /** 直连大模型聊天模式 */
   engineMode?: EngineMode;
 }
 
@@ -193,8 +180,6 @@ export function App(props: AppOptions) {
     path: props.session.worktree_path,
     branch: props.session.worktree_branch,
   });
-  // F-39：底栏第 4 段（专家标签；/expert 就地改绑后更新）
-  const [expertLabel, setExpertLabel] = useState<string | null>(props.expertLabel ?? null);
   // 底栏三段式状态（WorktreeBar）
   const [gitBar, setGitBar] = useState<{
     projectName: string;
@@ -325,7 +310,7 @@ export function App(props: AppOptions) {
       const memoryBlock = renderMemoryRecallBlock(props.service.memory, userInput, memoryScopes);
 
       // build run context
-      const engineMode: EngineMode = props.engineMode ?? 'react';
+      const engineMode: EngineMode = props.engineMode ?? 'chat';
       // F-14 强制路由：/plan（强制规划）/ /direct（强制直达），一次性，随本次任务下发
       const runForce = forceRef.current;
       forceRef.current = undefined;
@@ -372,19 +357,6 @@ export function App(props: AppOptions) {
           permissions: permsRef.current ?? undefined,
           // F-26 子代理即工具：注入父注册表与子代理运行时（只读隔离，用量回写会话预算）
           registry: registryRef.current,
-          // F-39：专家团运行时（主理人调度）+ 委派事件 → 会话行
-          expertTeam:
-            props.expertRef?.current && props.expertRef.current.expertType === 'team'
-              ? toTeamRuntime(props.expertRef.current, props.baseRegistry ?? registryRef.current)
-              : undefined,
-          emit: (ev) => {
-            if (ev.type === 'expert_delegate_start') {
-              addItem({ kind: 'tool', text: `◆ 委派 ${ev.memberName}（${ev.profession}）▸ ${ev.goal}`, pending: true });
-            } else if (ev.type === 'expert_delegate_done') {
-              const tail = ev.status === 'ok' ? `done ${(ev.ms / 1000).toFixed(1)}s` : ev.status;
-              addItem({ kind: 'system', text: `◆ ${ev.memberName} ${tail}${ev.readonlyDegraded ? ' · 只读降级' : ''}\n${ev.summary}` });
-            }
-          },
           subagent: {
             provider: props.provider,
             // E-1 子代理模型路由：命中 subagent 规则且目标为同 provider（或未指定 provider）时用小模型，
@@ -404,27 +376,6 @@ export function App(props: AppOptions) {
         budgetDegrade: true,
         windowTokens: 200_000,
         // F-14 强制路由：/plan（强制规划）/ /direct（强制直达）一次性覆盖，缺省走自动检测
-        plan: runForce ? { force: runForce } : undefined,
-        tasks: props.service.tasks,
-        // F-14 计划确认流：CLI 简化为批准/跳过（节点编辑引导去 Web 控制台）；multi-agent 与 plan-execute 同源支持
-        planApproval:
-          engineMode === 'plan-execute' || engineMode === 'multi-agent'
-            ? async (req) => {
-                const lines = req.plan.nodes
-                  .map((n) => `  ${n.id}${n.deps.length ? ` ←(${n.deps.join(',')})` : ''} ${n.goal}`)
-                  .join('\n');
-                // plan 模式拒绝=跳过计划走 ReAct 直达；multi-agent 拒绝=取消本次执行（无直达语义）
-                const hint =
-                  engineMode === 'plan-execute'
-                    ? 'y=执行 / n=跳过计划直接执行'
-                    : 'y=执行 / n=取消本次任务';
-                const answer = await askUser(
-                  `📋 规划完成（${req.plan.nodes.length} 节点）：\n${lines}\n\n执行该计划？(${hint}；编辑节点请到 Web 控制台)`,
-                  ['y', 'n'],
-                );
-                return /^(y|yes|是|好|ok|执行)/i.test(answer.trim()) ? { kind: 'approve' } : { kind: 'reject' };
-              }
-            : undefined,
       };
 
       const history: ChatMessage[] = props.service.getHistory(props.session.id);
@@ -740,53 +691,6 @@ export function App(props: AppOptions) {
   );
 
   // ── slash commands ──────────────────────────────────────────────────────
-  /** F-39：/expert <name> 绑定（信任门 + 空会话门禁 + 团队 mode 校正） */
-  const bindExpert = useCallback(
-    async (name: string) => {
-      const root = props.workRootRef?.current ?? process.cwd();
-      const store = new ExpertStore({ projectRoot: root, homeDir: process.env.HOME });
-      const record = await store.get(name);
-      if (!record) {
-        const names = (await store.list()).experts.map((e) => e.name);
-        addItem({ kind: 'system', text: `✘ 未找到专家 ${name}。可选：${names.join(', ') || '（空）'}` });
-        return;
-      }
-      // 信任门（builtin 免确认）：未信任 → 拒绝并给出显式信任命令
-      if (record.layer !== 'builtin') {
-        const cfg = await readExpertsConfig(process.env.HOME ?? '');
-        if (!isTrusted(cfg, record)) {
-          addItem({
-            kind: 'system',
-            text: `✘ 专家「${record.displayName.zh || record.displayName.en}」尚未信任（工具：${record.tools ? record.tools.join(', ') : '不收窄'}）。请先运行 delta expert trust ${name} 完成首次确认`,
-          });
-          return;
-        }
-      }
-      if (props.service.getHistory(props.session.id).length > 0) {
-        addItem({ kind: 'system', text: `✘ 会话已有消息，专家绑定在会话创建时确定（请退出后 delta --expert ${name} 新开会话）` });
-        return;
-      }
-      props.service.setSessionExpert(props.session.id, {
-        expert: record.name,
-        expertType: record.expertType,
-      });
-      if (record.expertType === 'team' && props.session.mode !== 'react') {
-        props.service.setSessionMode(props.session.id, 'react');
-      }
-      if (props.expertRef) props.expertRef.current = record;
-      setExpertLabel(`◆ ${record.displayName.zh || record.displayName.en}`);
-      await props.rebuildPrompt?.();
-      addItem({
-        kind: 'system',
-        text:
-          record.expertType === 'team'
-            ? `已绑定专家团「${record.displayName.zh || record.displayName.en}」（${record.members.length} 名成员；主理人调度，模式固定 ReAct）`
-            : `已绑定专家「${record.displayName.zh || record.displayName.en}」（工具${record.tools ? ` ${record.tools.length}/${16}` : ' 不收窄'}）`,
-      });
-    },
-    [props, addItem],
-  );
-
   const handleCommand = useCallback(
     (cmd: string): boolean => {
       const [name, ...rest] = cmd.slice(1).split(/\s+/);
@@ -842,57 +746,6 @@ export function App(props: AppOptions) {
                 ? '下一次任务将跳过规划直接执行'
                 : '已恢复自动路由（简单任务检测决定是否规划）';
           addItem({ kind: 'system', text: tip });
-          return true;
-        }
-        case 'expert': {
-          // F-39：/expert 无参 = 列表；<name> = 空会话就地改绑；off = 解绑
-          void (async () => {
-            const root = props.workRootRef?.current ?? process.cwd();
-            const store = new ExpertStore({ projectRoot: root, homeDir: process.env.HOME });
-            const arg = rest[0];
-            // F-39：数字选择（/expert 2 = 列表第 2 项），先解析再走绑定流程
-            if (/^\d+$/.test(arg)) {
-              const { experts } = await store.list();
-              const picked = experts[Number(arg) - 1];
-              if (!picked) {
-                addItem({ kind: 'system', text: `✘ 序号超出范围（1-${experts.length}）` });
-                return;
-              }
-              await bindExpert(picked.name);
-              return;
-            }
-            if (!arg) {
-              const { experts, errors } = await store.list();
-              const lines = experts.map(
-                (e) =>
-                  `  ${e.expertType === 'team' ? '▣' : '◆'} ${e.name.padEnd(22)} ${e.displayName.zh || e.displayName.en}（${e.profession.zh || e.profession.en}）· ${e.layer}`,
-              );
-              addItem({
-                kind: 'system',
-                text: [
-                  `专家库（${experts.length} 个；内置 < 用户 < 项目）：`,
-                  ...lines,
-                  ...(errors.length ? [`⚠ ${errors.join('\n⚠ ')}`] : []),
-                  '',
-                  '用法：/expert <name> 就地绑定（仅空会话）；/expert off 解绑；已有消息的会话请退出后 delta --expert <name>。',
-                ].join('\n'),
-              });
-              return;
-            }
-            if (arg === 'off') {
-              if (props.service.getHistory(props.session.id).length > 0) {
-                addItem({ kind: 'system', text: '✘ 会话已有消息，专家绑定不能中途解除（请退出后新开会话）' });
-                return;
-              }
-              props.service.setSessionExpert(props.session.id, { expert: null, expertType: null });
-              if (props.expertRef) props.expertRef.current = null;
-              setExpertLabel(null);
-              await props.rebuildPrompt?.();
-              addItem({ kind: 'system', text: '已解绑专家（空会话就地生效）' });
-              return;
-            }
-            await bindExpert(arg);
-          })();
           return true;
         }
         case 'changes': {
@@ -1111,7 +964,7 @@ export function App(props: AppOptions) {
       <Box borderStyle="round" borderColor={theme.border} paddingX={1} flexDirection="column">
         {items.length === 0 ? (
           <Text dimColor>
-            delta-agent v0.1 · {props.engineMode === 'plan-execute' ? 'Plan 模式' : props.engineMode === 'multi-agent' ? 'Multi-Agent 模式' : 'ReAct 模式'} · 模型 {props.session.model || defaultModelFor(props.provider.id)}
+            delta-agent v0.1 · 聊天模式 · 模型 {props.session.model || defaultModelFor(props.provider.id)}
             {permissionLabel(permsRef.current.policy.mode)}
             {'\n'}输入需求开始；/help 查看命令。
           </Text>
@@ -1193,7 +1046,6 @@ export function App(props: AppOptions) {
         branch={gitBar.branch}
         worktreeEnabled={gitBar.worktreeEnabled}
         worktreePath={gitBar.worktreePath}
-        expertLabel={expertLabel}
       />
     </Box>
   );

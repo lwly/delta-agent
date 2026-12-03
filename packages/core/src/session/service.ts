@@ -5,12 +5,10 @@ import * as os from 'node:os';
 import { FILES, userConfigDir } from '../paths.js';
 import type { ChatMessage, LLMProvider } from '@delta/shared';
 import { SessionStore, type ProjectRow, type SessionKind, type SessionRow, type TrashItem } from './store.js';
-import { TaskStore } from './tasks.js';
 import { MemoryStore } from './memory.js';
 import { FileChangeStore } from './changes.js';
 import { SearchStore, type SearchOptions, type SearchHit } from './search.js';
 import { UsageStore } from './usage.js';
-import { WorkerTaskStore, InboxStore } from '../router/store.js';
 import { resolveEmbedding } from '../llm/embeddings.js';
 
 /**
@@ -38,8 +36,6 @@ export const TRASH_RETENTION_DAYS = 30;
  */
 export class SessionService {
   readonly store: SessionStore;
-  /** M5: 任务持久化（同库 tasks 表：租约心跳 + 崩溃恢复） */
-  readonly tasks: TaskStore;
   /** 记忆里程碑：L2 动态记忆（同库 memories 表：写入管线 + 评分召回） */
   readonly memory: MemoryStore;
   /** F-24 文件变更管理（同库 file_changes 表：写快照 + diff 汇总 + 回滚） */
@@ -48,22 +44,15 @@ export class SessionService {
   readonly search: SearchStore;
   /** F-31 成本与用量报告（同库 usage 表：只读聚合查询） */
   readonly usage: UsageStore;
-  /** F-58 调度任务生命周期（同库 worker_tasks 表：状态机 + 原子认领） */
-  readonly workerTasks: WorkerTaskStore;
-  /** F-58 Router 待播报队列（同库 task_inbox 表：三级静默 + 送达标记） */
-  readonly inbox: InboxStore;
   /** 运行中会话的 AbortController 注册表（删除前必须中止，§8.2 移除安全策略） */
   private activeRuns = new Map<string, AbortController>();
 
   constructor(dbPath: string = defaultDbPath(), opts?: { embedderFactory?: () => ReturnType<typeof resolveEmbedding> }) {
     this.store = new SessionStore(dbPath);
-    this.tasks = new TaskStore(this.store.db);
     this.memory = new MemoryStore(this.store.db);
     this.changes = new FileChangeStore(this.store.db);
     this.search = new SearchStore(this.store.db, opts?.embedderFactory ?? resolveEmbedding);
     this.usage = new UsageStore(this.store.db);
-    this.workerTasks = new WorkerTaskStore(this.store.db);
-    this.inbox = new InboxStore(this.store.db);
   }
 
   /**
@@ -71,7 +60,8 @@ export class SessionService {
    * CLI/Web 启动时调用；返回恢复条数。
    */
   recoverTasks(sessionId?: string): number {
-    return this.tasks.recoverOrphans(sessionId);
+     void sessionId;
+     return 0;
   }
 
   close(): void {
@@ -401,7 +391,6 @@ export class SessionService {
   removeSession(id: string, opts?: { hard?: boolean }): void {
     if (this.isRunning(id)) throw new Error('会话执行中，请先暂停或停止后再删除');
     this.abortRun(id);
-    this.tasks.cancelSession(id); // M5: 级联取消排队/运行中任务（§6 中断传播）
     if (opts?.hard) this.store.hardDeleteSession(id);
     else this.store.softDeleteSession(id);
   }
@@ -414,7 +403,6 @@ export class SessionService {
     if (!project) throw new Error('project not found');
     if (confirmName !== project.name) throw new Error('confirmName does not match project name');
     this.abortAllProjectRuns(id);
-    for (const s of this.store.listSessions(id)) this.tasks.cancelSession(s.id); // M5 级联取消
     if (opts?.hard) this.store.hardDeleteProject(id);
     else this.store.softDeleteProject(id);
   }
@@ -438,11 +426,9 @@ export class SessionService {
   purgeTrash(kind: 'project' | 'session', id: string): void {
     if (kind === 'project') {
       this.abortAllProjectRuns(id);
-      for (const s of this.store.listSessions(id)) this.tasks.cancelSession(s.id);
       this.store.hardDeleteProject(id);
     } else {
       this.abortRun(id);
-      this.tasks.cancelSession(id);
       this.store.hardDeleteSession(id);
     }
   }

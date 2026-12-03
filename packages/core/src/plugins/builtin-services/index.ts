@@ -3,7 +3,6 @@
  * createServeRuntime 闭包注入后登记进 ServiceHost。
  */
 import type { BuiltinServicesHandles, BuiltinServicesOptions } from './types.js';
-import { createDispatcherService } from './dispatcher.service.js';
 import { createCronService } from './cron.service.js';
 import { createOnboardingService } from './onboarding.service.js';
 import { createSandboxService } from './sandbox.service.js';
@@ -26,7 +25,6 @@ export function registerBuiltinServices(
   host.add(createSandboxService(opts.log));
   const onboarding = createOnboardingService(opts);
   if (onboarding) host.add(onboarding);
-  host.add(createDispatcherService(opts.dispatcher));
   const { service: cron, cronStatus } = createCronService(opts);
   host.add(cron);
   host.add(createNotifyService(opts.notify, opts.log));

@@ -20,7 +20,7 @@ import type {
   PlanDecision,
   ToolCall,
 } from '@delta/shared';
-import type { RunContext } from './engine/react.js';
+import type { RunContext } from './engine/direct-chat.js';
 
 // ── 类型 ────────────────────────────────────────────────────────────────────
 
@@ -166,14 +166,6 @@ export async function runHeadless(
   const ctx: RunContext = {
     ...base,
     signal: ac.signal,
-    planApproval,
-    toolContext: {
-      ...base.toolContext,
-      signal: ac.signal,
-      confirm,
-      askUser,
-      todos: base.toolContext.todos ?? [],
-    },
   };
 
   const history = service.getHistory(ctx.sessionId);
@@ -304,7 +296,7 @@ export async function runHeadless(
     turns: turnCount,
     usage: usageTotal,
     toolCalls,
-    todos: ctx.toolContext.todos ?? [],
+    todos: [],
     deniedConfirmations,
     askUserQuestions,
     planApprovals,

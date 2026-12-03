@@ -12,6 +12,5 @@ describe('workbenchLayout', () => {
   it('工作台主对话页展示会话侧栏', () => {
     expect(isWorkbenchSubRoute('/')).toBe(false);
     expect(showWorkbenchSessionSidebar('/')).toBe(true);
-    expect(showWorkbenchSessionSidebar('/tasks')).toBe(true);
   });
 });

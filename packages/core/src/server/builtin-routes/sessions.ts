@@ -1,6 +1,5 @@
 import type { ChatMessage } from '@delta/shared';
 import type { SessionKind } from '../../session/store.js';
-import { resolveExpertForCreate } from '../experts-routes.js';
 import type { RouteDef } from '../routes.js';
 import type { BuiltinHttpRouteContext } from './types.js';
 
@@ -27,7 +26,7 @@ function summarizeToolContent(item: { seq: number; message: ChatMessage }): { se
 
 /** 项目下会话列表/新建 + 单会话 CRUD / 消息分页 / 权限。 */
 export function appendSessionBuiltinRoutes(routeTable: RouteDef[], ctx: BuiltinHttpRouteContext): void {
-  const { service, hub, json, err, expertStoreFor } = ctx;
+  const { service, hub, json, err } = ctx;
 
   routeTable.push(
     {
@@ -38,15 +37,10 @@ export function appendSessionBuiltinRoutes(routeTable: RouteDef[], ctx: BuiltinH
       description: '在项目下新建会话（可选 expert / model / mode）',
       handler: async ({ res, readBody, params }) => {
         const body = await readBody();
-        const expertName = body.expert ? String(body.expert) : undefined;
-        const projectRoot = service.getProject(params.id!)?.root_path;
-        const resolved = await resolveExpertForCreate(expertStoreFor!, projectRoot, expertName);
-        if (!resolved.ok) return err(res, 400, resolved.message);
         const s = service.createSession(params.id!, {
           title: body.title ? String(body.title) : undefined,
           model: body.model ? String(body.model) : undefined,
           mode: body.mode ? String(body.mode) : undefined,
-          ...(expertName ? { expert: expertName, expertType: resolved.expertType } : {}),
         });
         return json(res, 200, s);
       },
