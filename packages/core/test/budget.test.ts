@@ -156,4 +156,32 @@ describe('BudgetManager', () => {
     expect(b.remainingTokens()).toBe(80_000); // 100k − 20k 用量
     expect(b.usedTokens()).toBe(20_000);
   });
+
+  // ── 不限额口径（上限 ≤ 0，settings.json 传 0 关闭预算）──
+
+  it('不限额：guard 永不硬停、告警水位恒 0', () => {
+    const b = new BudgetManager({ maxTokens: 0, maxCostUsd: 0 });
+    b.record({ inputTokens: 10_000_000, outputTokens: 0, costUsd: 999 });
+    const g = b.guard();
+    expect(g.exceeded).toBe(false);
+    expect(g.usedTokenPct).toBe(0);
+    expect(g.usedCostPct).toBe(0);
+    expect(b.takeAlert()).toBeNull();
+  });
+
+  it('不限额：剩余配额放行子代理派生（预留仅记账、不做约束）', () => {
+    const b = new BudgetManager({ maxTokens: 0, maxCostUsd: 0 });
+    expect(b.remainingTokens()).toBe(Number.MAX_SAFE_INTEGER);
+    expect(b.reserveTokens(60_000)).toBe(60_000);
+    expect(b.reserveTokens(60_000)).toBe(60_000); // 并行派生也不受限
+  });
+
+  it('不限额：summarize 显式标注「不限额」，不展示 0 分母', () => {
+    const b = new BudgetManager({ maxTokens: 0, maxCostUsd: 0 });
+    b.record({ inputTokens: 123, outputTokens: 0, costUsd: 0.5 });
+    const s = b.summarize();
+    expect(s).toContain('不限额');
+    expect(s).toContain('123');
+    expect(s).not.toContain('/ 0');
+  });
 });

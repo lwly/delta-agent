@@ -3,12 +3,14 @@ import type { RunLog } from '../../logging/logger.js';
 import type { CronExecutor } from '../../cron/runner.js';
 import type { CronProjectRootRef } from '../../cron/store.js';
 import type { QuotaStore } from '../../quota/store.js';
+import type { Dispatcher } from '../../router/dispatcher.js';
 import type { ServiceHost } from '../services.js';
 
 export interface BuiltinServicesOptions {
   log: (line: string) => void;
   logError: (line: string) => void;
   runLog: RunLog;
+  dispatcher: Dispatcher;
   cronMode: 'auto' | 'off';
   cronExecutor?: CronExecutor;
   cronHomeDir?: string;

@@ -17,6 +17,7 @@ import {
   buildDebugReport,
   formatDebugReport,
 } from '@delta/core/prompt';
+import { buildAssembleContext, seedExpertSkills, type ExpertRecord } from '@delta/core/experts';
 import { estimateTextTokens } from '@delta/core/context';
 import { SkillBuffer, discoverSkills, suggestSkill, type SkillMeta, type SkillRuntime } from '@delta/core/skills';
 
@@ -27,6 +28,11 @@ export interface AssemblePromptOptions {
   contextWindow: number;
   /** L4 工具清单（registry.definitions()，F-39 起为收窄后的视图） */
   tools: Array<{ name: string; description: string; parameters: Record<string, unknown> }>;
+  /**
+   * F-39：专家记录的可变引用（cli/index.ts 持有；`/expert` 就地改绑后改写并触发 rebuild）。
+   * 缺省 = 无专家会话。
+   */
+  expertRef?: { current: ExpertRecord | null };
 }
 
 export interface PromptAssembly {
@@ -81,28 +87,27 @@ export async function assemblePrompt(opts: AssemblePromptOptions): Promise<Promp
   };
   let instructions = await loadInstructions();
 
-  const ctx = () => ({
-    projectName: path.basename(getRoot()),
-    projectInstructions: instructions.readme,
-    staticMemory: instructions.memory,
-    tools: opts.tools.map((tool) => ({
-      name: tool.name,
-      description: tool.description,
-      schema: tool.parameters,
-    })),
-    skillIndex: skillsMeta.map((s) => ({
-      name: s.name,
-      description: s.description,
-      triggers: s.triggers,
-    })),
-    loadedSkills: buffer.list().map((s) => ({ name: s.name, content: s.content })),
-    session: {
-      cwd: getRoot(),
-      now: new Date(),
-      model: opts.model,
-      contextWindow: opts.contextWindow,
-    },
-  });
+  const ctx = () =>
+    buildAssembleContext({
+      projectName: path.basename(getRoot()),
+      projectInstructions: instructions.readme,
+      staticMemory: instructions.memory,
+      tools: opts.tools,
+      skillIndex: skillsMeta.map((s) => ({
+        name: s.name,
+        description: s.description,
+        triggers: s.triggers,
+      })),
+      loadedSkills: buffer.list().map((s) => ({ name: s.name, content: s.content })),
+      expert: opts.expertRef?.current ?? undefined,
+      session: {
+        // L7 SessionLayer（运行环境）CWD：每轮取 getRoot() 实时值（D6 动态段自动跟随）
+        cwd: getRoot(),
+        now: new Date(),
+        model: opts.model,
+        contextWindow: opts.contextWindow,
+      },
+    });
 
   const assembled = assembler.assemble(ctx());
   const final = new PromptBuilder().build(assembled);
@@ -127,6 +132,14 @@ export async function assemblePrompt(opts: AssemblePromptOptions): Promise<Promp
     },
   };
 
+  // F-39：专家预置技能装载（每会话一次；warnings 进 --debug-prompt）
+  const seedWarnings: string[] = [];
+  const currentExpert = opts.expertRef?.current;
+  if (currentExpert && currentExpert.skills.length > 0) {
+    const seeded = await seedExpertSkills(skillsRuntime, currentExpert.skills);
+    seedWarnings.push(...seeded.warnings);
+  }
+
   return {
     parts,
     skillsMeta,
@@ -142,7 +155,7 @@ export async function assemblePrompt(opts: AssemblePromptOptions): Promise<Promp
     debugReport: () => {
       const s = assembler.assemble(ctx());
       const report = formatDebugReport(buildDebugReport({ split: s, final: new PromptBuilder().build(s) }));
-      return report;
+      return seedWarnings.length > 0 ? `${report}\n─── 预置技能 ───\n${seedWarnings.map((w) => `⚠ ${w}`).join('\n')}` : report;
     },
     breakdown: () => {
       const s = assembler.assemble({ ...ctx(), loadedSkills: [] });

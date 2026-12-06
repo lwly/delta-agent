@@ -69,6 +69,10 @@
       "types": "./dist/evals/index.d.ts",
       "default": "./dist/evals/index.js"
     },
+    "./external": {
+      "types": "./dist/external/index.d.ts",
+      "default": "./dist/external/index.js"
+    },
     "./usage": {
       "types": "./dist/usage/index.d.ts",
       "default": "./dist/usage/index.js"

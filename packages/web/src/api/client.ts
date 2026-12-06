@@ -1014,8 +1014,13 @@ export const api = {
   // 会话级权限模式（plan 只读 / default 询问确认 / yolo 全部放行）
   getPermission: (sessionId: string) =>
     request<{ mode: 'plan' | 'default' | 'yolo' }>('GET', `/api/sessions/${sessionId}/permission`),
-  setPermission: (sessionId: string, mode: 'plan' | 'default' | 'yolo') =>
-    request<{ ok: boolean; mode: 'plan' | 'default' | 'yolo' }>('PATCH', `/api/sessions/${sessionId}/permission`, { mode }),
+  // yolo 档需 confirmed=true（服务端强制校验；客户端须先弹二次确认框）
+  setPermission: (sessionId: string, mode: 'plan' | 'default' | 'yolo', confirmed = false) =>
+    request<{ ok: boolean; mode: 'plan' | 'default' | 'yolo' }>(
+      'PATCH',
+      `/api/sessions/${sessionId}/permission`,
+      confirmed ? { mode, confirmed: true } : { mode },
+    ),
   // PASI-9：运行中的会话 id 列表（侧栏 ⏸/✕ 切换与删除门禁）；
   // projects = 有会话运行中的项目 id（旧服务端可能不返回，调用方需兼容 undefined）
   runningSessions: () => request<{ ids: string[]; projects?: string[] }>('GET', '/api/running-sessions'),

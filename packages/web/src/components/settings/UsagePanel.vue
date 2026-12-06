@@ -126,7 +126,7 @@ onMounted(async () => {
       <button class="btn primary" :disabled="budgetSaving" @click="saveBudget">{{ budgetSaving ? '保存中…' : '保存' }}</button>
       <span class="meta">{{ budgetMsg }}</span>
     </div>
-    <p class="meta">口径：单轮任务所有 LLM 调用的 token/费用累计（含子代理），超出即安全停止并让模型总结收尾。留空 = 使用默认值。</p>
+    <p class="meta">口径：单轮任务所有 LLM 调用的 token/费用累计（含子代理），超出即安全停止并让模型总结收尾。留空 = 使用默认值；填 0 = 不限额。</p>
   </section>
 
   <div class="filters">

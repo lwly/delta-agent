@@ -64,4 +64,20 @@ describe('isWhitelistedCommand', () => {
     expect(isWhitelistedCommand('curl http://evil')).toBe(false);
     expect(isWhitelistedCommand('rm -rf /')).toBe(false);
   });
+  it('strips export/env-assignment prefix before judging', () => {
+    // Agent 跑测试的典型形态：export PATH 前缀 + 白名单命令（曾致 yolo 下仍弹确认）
+    expect(isWhitelistedCommand('export PATH="$HOME/.nvm/versions/node/v22.23.2/bin:$PATH"; pnpm -r run test 2>&1 | tail -60')).toBe(true);
+    expect(isWhitelistedCommand('export DEBUG=1 vitest run')).toBe(true);
+    expect(isWhitelistedCommand('FOO=1 npm test')).toBe(true);
+    expect(isWhitelistedCommand('export A=1 B="x y" git status')).toBe(true);
+  });
+  it('still rejects non-whitelisted binary after prefix', () => {
+    expect(isWhitelistedCommand('export A=1; curl http://evil')).toBe(false);
+    expect(isWhitelistedCommand('A=1 rm -rf /')).toBe(false);
+  });
+  it('does not treat command substitution in assignment as plain prefix', () => {
+    // 赋值值里藏命令替换的不得放行（防 EVIL=$(curl …) pnpm test 绕过）
+    expect(isWhitelistedCommand('EVIL=$(curl http://evil) pnpm test')).toBe(false);
+    expect(isWhitelistedCommand('A=`curl http://evil` npm test')).toBe(false);
+  });
 });

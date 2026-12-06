@@ -1,5 +1,5 @@
 import { loadCronJobs } from '../cron/store.js';
-import { fromCronRun, fromBgTask, type ActivityItem } from '../run-status.js';
+import { fromPlanTask, fromWorkerTask, fromCronRun, fromBgTask, type ActivityItem } from '../run-status.js';
 import type { SessionService } from '../session/service.js';
 import type { BackgroundTaskManager } from '../session/background-tasks.js';
 
@@ -13,6 +13,26 @@ export interface CollectProjectActivityDeps {
 export function collectProjectActivity(deps: CollectProjectActivityDeps, pid: string): ActivityItem[] {
   const { service, cronHomeDir, backgroundTasks } = deps;
   const items: ActivityItem[] = [];
+  for (const row of service.workerTasks.list({ projectId: pid })) {
+    items.push({
+      entity: 'worker_task',
+      id: row.id,
+      status: fromWorkerTask(row.status),
+      updated_at: new Date(row.updated_at).toISOString(),
+      ...(row.worker_session_id ? { session_id: row.worker_session_id } : {}),
+    });
+  }
+  for (const s of service.listSessions(pid)) {
+    for (const t of service.tasks.list(s.id)) {
+      items.push({
+        entity: 'plan_task',
+        id: t.id,
+        status: fromPlanTask(t.status),
+        updated_at: new Date(t.updated_at).toISOString(),
+        session_id: s.id,
+      });
+    }
+  }
   const { jobs } = loadCronJobs(cronHomeDir, {
     projectRoots: service.listProjects().map((p) => ({ id: p.id, root: p.root_path })),
   });

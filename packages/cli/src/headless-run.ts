@@ -16,13 +16,14 @@ import { type AgentEvent } from '@delta/shared';
 import { SessionService, resolveProviderFromEnv } from '@delta/core/session';
 import { FILES, userConfigDir } from '@delta/core/paths';
 import { modeSegment, type EngineMode, type RunContext } from '@delta/core/engine';
-import { ModelRouter, defaultModelFor } from '@delta/core/llm';
+import { ModelRouter, UnavailableProvider, defaultModelFor } from '@delta/core/llm';
 import { ToolRegistry } from '@delta/core/tools';
 import { resolveEngine } from '@delta/core/plugins';
 import { autoOnboardProject } from '@delta/core/onboarding';
 import { createDesktopNotifier } from '@delta/core/notify';
 import { GitIntegration } from '@delta/core/git';
 import { McpManager, loadMcpConfig } from '@delta/core/mcp';
+import { ensureExternalAdapters, isExternalModel } from '@delta/core/external';
 import { assemblePrompt } from './prompt.js';
 import { HookManager } from '@delta/core/hooks';
 import { createRunFileLogger } from '@delta/core/logging';
@@ -68,13 +69,19 @@ export async function runHeadlessCommand(opts: RunOptions): Promise<void> {
   }
 
   // provider（失败 → 退出码 1）
+  // F-55：外部会话（cli:/acp: 前缀虚拟 model）本就无 Provider Key 可解析——入口先按
+  // 显式 model / DELTA_MODEL 预判跳过解析；resume 会话的 model 可能落在 session 里，
+  // session 就绪后还会按 session.model 复判（见下），以复判结果为准
+  const isExternalInput = isExternalModel(opts.model ?? process.env.DELTA_MODEL ?? '');
   let provider;
-  try {
-    provider = await resolveProviderFromEnv(opts.provider);
-  } catch (e) {
-    console.error(`✘ ${(e as Error).message}`);
-    process.exitCode = 1;
-    return;
+  if (!isExternalInput) {
+    try {
+      provider = await resolveProviderFromEnv(opts.provider);
+    } catch (e) {
+      console.error(`✘ ${(e as Error).message}`);
+      process.exitCode = 1;
+      return;
+    }
   }
 
   // MCP：~/.delta/mcp.json + .delta/mcp.json（项目级优先）
@@ -117,7 +124,30 @@ export async function runHeadlessCommand(opts: RunOptions): Promise<void> {
   }
   service.recoverTasks(session.id);
 
-  const isExternal = false;
+  // F-55 复判：以 session.model 为准（覆盖 resume 命中外部会话 / 仅 DELTA_MODEL 带前缀等场景）
+  const isExternal = isExternalModel(session.model || '');
+  if (isExternal) {
+    // 外部会话注入占位 Provider：chat() 一经迭代即抛 external_agent_no_llm，
+    // 保持 RunContext.provider 必填契约（design-f55 §11.1）；此处不再解析环境 Key。
+    // isExternal 为真时 session.model 必非空（正则对空串不命中），! 断言安全
+    provider = new UnavailableProvider(session.model!);
+  } else if (!provider) {
+    // 入口预判为外部但最终会话是内置引擎（如 resume 未显式指定 model）：此处补解析
+    try {
+      provider = await resolveProviderFromEnv(opts.provider);
+    } catch (e) {
+      console.error(`✘ ${(e as Error).message}`);
+      process.exitCode = 1;
+      service.close();
+      return;
+    }
+  }
+
+  // F-55：外部会话启动前确保 adapter 已注册（Task 11 组合入口：detect 探测 →
+  // StreamJsonExternalAdapter 工厂 → registry 注册）。探测失败静默（detect 内部不抛）；
+  // adapter 未注册时映射引擎发 external_agent_not_found fatal error，走正常事件流。
+  // 副作用：探测结果落 ~/.delta/external.json（design-f55 §10）
+  if (isExternal) await ensureExternalAdapters();
 
   // F-34 项目 onboarding：新注册项目时同步扫描一次，生成静态记忆草案
   // （一次性成本可接受；失败静默——状态留在 pending，下次新项目启动重试）
@@ -154,12 +184,16 @@ export async function runHeadlessCommand(opts: RunOptions): Promise<void> {
   // 架构收口 T4c：运行前门禁统一走 RunGateway（纯策略编排；本路径无注入依赖 =
   // 全部步骤放行，但权限归一与 RunPolicy 产出单点化——判据 2 的非交互一致口径）。
   // CLI 双 flag 语义仍在 resolvePermissionMode（入口参数层），gateway 只做归一与产出。
+  // CLI 双 flag（--permission yolo + --yolo）本身即 resolvePermissionMode 的双重确认
+  // 形式（缺一会被降级为 default），故 mode === 'yolo' 时视为已确认透传 gateway。
+  const permissionMode = resolvePermissionMode(Boolean(opts.yolo), opts.permission);
   const gate = await authorizeRun({
     origin: isExternal ? 'external' : 'chat',
     sessionId: session.id,
     projectId: project.id,
     model: session.model || null,
-    permissionMode: resolvePermissionMode(Boolean(opts.yolo), opts.permission),
+    permissionMode,
+    yoloConfirmed: permissionMode === 'yolo',
   });
   if (!gate.ok || !gate.policy) {
     console.error(`✘ 运行被门禁拒绝（${gate.reason}）：${gate.message}`);
@@ -258,6 +292,20 @@ export async function runHeadlessCommand(opts: RunOptions): Promise<void> {
     },
     budget,
     windowTokens: 200_000,
+    tasks: service.tasks,
+    // F-55 会话续跑（§8）：外部会话注入 resume 令牌（CLI 侧 session id 只作令牌，
+    // 不读其历史文件——单一权威规则）与 external_session 上报持久化回调
+    ...(session.external_id && session.external_agent
+      ? { externalResume: { externalId: session.external_id, agentId: session.external_agent } }
+      : {}),
+    onExternalSession: (externalId) => {
+      try {
+        // 外部会话 model 恒非空（isExternalModel 前缀判定才进外部引擎路径），直接透传
+        service.setSessionExternal(session.id, externalId, session.model);
+      } catch {
+        // 持久化失败不阻塞运行（降级路径可重建上下文）
+      }
+    },
   };
 
   // SIGINT/SIGTERM → 中断（退出码 5）
@@ -415,3 +463,4 @@ export async function runHeadlessCommand(opts: RunOptions): Promise<void> {
 
   process.exitCode = headlessExitCode(outcome.status);
 }
+

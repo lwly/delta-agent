@@ -1,5 +1,6 @@
 import type { ChatMessage } from '@delta/shared';
 import type { SessionKind } from '../../session/store.js';
+import { resolveExpertForCreate } from '../experts-routes.js';
 import type { RouteDef } from '../routes.js';
 import type { BuiltinHttpRouteContext } from './types.js';
 
@@ -26,7 +27,7 @@ function summarizeToolContent(item: { seq: number; message: ChatMessage }): { se
 
 /** 项目下会话列表/新建 + 单会话 CRUD / 消息分页 / 权限。 */
 export function appendSessionBuiltinRoutes(routeTable: RouteDef[], ctx: BuiltinHttpRouteContext): void {
-  const { service, hub, json, err } = ctx;
+  const { service, hub, json, err, expertStoreFor } = ctx;
 
   routeTable.push(
     {
@@ -37,10 +38,15 @@ export function appendSessionBuiltinRoutes(routeTable: RouteDef[], ctx: BuiltinH
       description: '在项目下新建会话（可选 expert / model / mode）',
       handler: async ({ res, readBody, params }) => {
         const body = await readBody();
+        const expertName = body.expert ? String(body.expert) : undefined;
+        const projectRoot = service.getProject(params.id!)?.root_path;
+        const resolved = await resolveExpertForCreate(expertStoreFor!, projectRoot, expertName);
+        if (!resolved.ok) return err(res, 400, resolved.message);
         const s = service.createSession(params.id!, {
           title: body.title ? String(body.title) : undefined,
           model: body.model ? String(body.model) : undefined,
           mode: body.mode ? String(body.mode) : undefined,
+          ...(expertName ? { expert: expertName, expertType: resolved.expertType } : {}),
         });
         return json(res, 200, s);
       },
@@ -180,7 +186,12 @@ export function appendSessionBuiltinRoutes(routeTable: RouteDef[], ctx: BuiltinH
         if (mode !== 'plan' && mode !== 'default' && mode !== 'yolo') {
           return err(res, 400, `非法权限模式：${mode}（可选 plan / default / yolo）`);
         }
-        hub.setPermissionMode(sessionId, mode);
+        // yolo 双重确认（架构收口 T4）：Web 侧先弹确认框，确认后带 confirmed=true；
+        // 未带确认标志的 yolo 请求直接 400，防止旁路绕过（send 时 gateway 也会拒）
+        if (mode === 'yolo' && body.confirmed !== true) {
+          return err(res, 400, 'yolo 模式需二次确认：客户端需弹出确认框并在用户确认后携带 confirmed=true 重试');
+        }
+        hub.setPermissionMode(sessionId, mode, { yoloConfirmed: mode === 'yolo' });
         return json(res, 200, { ok: true, mode });
       },
     },

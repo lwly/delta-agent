@@ -11,9 +11,9 @@ import * as os from 'node:os';
 import { FILES, userConfigDir } from '../paths.js';
 
 export interface BudgetSetting {
-  /** 单轮任务累计 token 上限（input+output 按轮累加口径） */
+  /** 单轮任务累计 token 上限（input+output 按轮累加口径）；0 = 不限额 */
   maxTokens?: number;
-  /** 单轮任务累计费用上限（USD；由静态牌价估算） */
+  /** 单轮任务累计费用上限（USD；由静态牌价估算）；0 = 不限额 */
   maxCostUsd?: number;
 }
 
@@ -34,15 +34,15 @@ function readSettings(homeDir: string): Record<string, unknown> {
   }
 }
 
-/** 宽松归一化：仅接受正数，非法值静默丢弃 */
+/** 宽松归一化：仅接受非负有限数（0 = 不限额），非法值静默丢弃 */
 function normalizeBudget(raw: unknown): BudgetSetting {
   if (typeof raw !== 'object' || raw === null) return {};
   const b = raw as Record<string, unknown>;
   const out: BudgetSetting = {};
-  if (typeof b.maxTokens === 'number' && Number.isFinite(b.maxTokens) && b.maxTokens > 0) {
+  if (typeof b.maxTokens === 'number' && Number.isFinite(b.maxTokens) && b.maxTokens >= 0) {
     out.maxTokens = Math.round(b.maxTokens);
   }
-  if (typeof b.maxCostUsd === 'number' && Number.isFinite(b.maxCostUsd) && b.maxCostUsd > 0) {
+  if (typeof b.maxCostUsd === 'number' && Number.isFinite(b.maxCostUsd) && b.maxCostUsd >= 0) {
     out.maxCostUsd = b.maxCostUsd;
   }
   return out;
@@ -55,7 +55,7 @@ export function readBudgetSetting(homeDir: string = os.homedir()): BudgetSetting
 
 /**
  * 更新预算设置（merge 语义）：传 null 删除该字段（回退默认），
- * 传非正数抛错。返回归一化后的完整 budget 键。
+ * 传非负数（0 = 不限额），负数抛错。返回归一化后的完整 budget 键。
  */
 export function writeBudgetSetting(
   patch: { maxTokens?: number | null; maxCostUsd?: number | null },
@@ -76,10 +76,10 @@ export function writeBudgetSetting(
   const next = normalizeBudget(cur);
   // 显式传入却非法 → 报错给调用方（HTTP 400），静默丢弃只该发生在读文件路径
   if (patch.maxTokens !== undefined && patch.maxTokens !== null && next.maxTokens === undefined) {
-    throw new Error('maxTokens 必须是正数');
+    throw new Error('maxTokens 必须是非负数（0 = 不限额）');
   }
   if (patch.maxCostUsd !== undefined && patch.maxCostUsd !== null && next.maxCostUsd === undefined) {
-    throw new Error('maxCostUsd 必须是正数');
+    throw new Error('maxCostUsd 必须是非负数（0 = 不限额）');
   }
   all.budget = next;
   const file = settingsFile(homeDir);

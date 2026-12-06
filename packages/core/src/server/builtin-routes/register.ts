@@ -3,6 +3,7 @@
  */
 import type { RouteDef } from '../routes.js';
 import { appendCronBuiltinRoutes } from './cron.js';
+import { appendWorkerTasksBuiltinRoutes } from './worker-tasks.js';
 import { appendProjectBuiltinRoutes } from './projects.js';
 import { appendSkillsBuiltinRoutes } from './skills.js';
 import { appendMarketBuiltinRoutes } from './market.js';
@@ -15,7 +16,9 @@ import { appendSessionDetailBuiltinRoutes } from './sessions-detail.js';
 import { appendContextBuiltinRoutes } from './context.js';
 import { appendSessionStreamBuiltinRoutes } from './sessions-stream.js';
 import { appendBrowseBuiltinRoutes } from './browse.js';
+import { appendExpertsBuiltinRoutes } from './experts.js';
 import { appendTerminalBuiltinRoutes } from './terminal.js';
+import { appendExternalAgentsBuiltinRoutes } from './external-agents.js';
 import { appendMemoryBuiltinRoutes } from './memory.js';
 import { appendUsageBuiltinRoutes } from './usage.js';
 import { appendSettingsBudgetBuiltinRoutes } from './settings-budget.js';
@@ -28,6 +31,7 @@ export { BUILTIN_HTTP_ROUTE_GROUPS, type BuiltinHttpRouteContext } from './types
 
 export function appendBuiltinHttpRoutes(routeTable: RouteDef[], ctx: BuiltinHttpRouteContext): void {
   appendCronBuiltinRoutes(routeTable, ctx);
+  appendWorkerTasksBuiltinRoutes(routeTable, ctx);
   appendProjectBuiltinRoutes(routeTable, ctx);
   appendSkillsBuiltinRoutes(routeTable, ctx);
   appendMarketBuiltinRoutes(routeTable, ctx);
@@ -40,7 +44,9 @@ export function appendBuiltinHttpRoutes(routeTable: RouteDef[], ctx: BuiltinHttp
   appendContextBuiltinRoutes(routeTable, ctx);
   appendSessionStreamBuiltinRoutes(routeTable, ctx);
   appendBrowseBuiltinRoutes(routeTable, ctx);
+  appendExpertsBuiltinRoutes(routeTable, ctx);
   appendTerminalBuiltinRoutes(routeTable, ctx);
+  appendExternalAgentsBuiltinRoutes(routeTable, ctx);
   appendMemoryBuiltinRoutes(routeTable, ctx);
   appendUsageBuiltinRoutes(routeTable, ctx);
   appendSettingsBudgetBuiltinRoutes(routeTable, ctx);

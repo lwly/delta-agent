@@ -12,10 +12,19 @@ import type { SessionService } from '../session/service.js';
 import { WebSocketServer } from 'ws';
 import type { TerminalManager } from './terminal.js';
 import type { CronExecutor } from '../cron/runner.js';
+import type { Dispatcher } from '../router/dispatcher.js';
 import { appendRoutes, assertRouteDecls, matchRoute, type RouteDef } from './routes.js';
 import { appendBuiltinHttpRoutes } from './builtin-routes/register.js';
 import type { RunLog } from '../logging/logger.js';
 import type { BrowseDeps } from './browse-routes.js';
+import { ExpertStore } from '../experts/store.js';
+import {
+  type DetectedAgent,
+  upsertManualEntry,
+  removeManualEntry,
+  setExternalAgentModel,
+  resolveAgentModels,
+} from '../external/detect.js';
 import { tryServeStatic } from './static-host.js';
 
 export interface ServeOptions {
@@ -66,6 +75,7 @@ export interface ServeOptions {
    * 缺省不提供：6 个调度端点（/api/projects/:id/router|worker-tasks|inbox、
    * /api/worker-tasks/:id/decision|cancel）一律返回 501（能力未装配口径，对齐 background-tasks）。
    */
+  dispatcher?: Dispatcher;
   /**
    * F-22 收口（D3 裁决）：GET /api/status 的 cron 调度器状态数据源（serve 运行时注入）。
    * 缺省不提供：/api/status 恒返回 running:false / mode:'off'（能力未装配口径）。
@@ -82,6 +92,11 @@ export interface ServeOptions {
    * F-55 外部 Agent 探测入口（缺省 ensureExternalAdapters；测试注入隔离探测副作用——
    * 真探测会跑 `--version` 子进程并写 ~/.delta/external.json，单测不能触碰真实 HOME/PATH）。
    */
+  externalDetect?: () => Promise<DetectedAgent[]>;
+  externalRegister?: typeof upsertManualEntry;
+  externalRemove?: typeof removeManualEntry;
+  externalSetModel?: typeof setExternalAgentModel;
+  externalModelsProbe?: typeof resolveAgentModels;
   /**
    * 本地 server 鉴权 token（桌面宿主用；CLI serve 缺省不鉴权保持现状）。
    * 配置后所有请求（/api 与静态资源）必须携带 `x-delta-auth` 请求头
@@ -130,6 +145,17 @@ export function createWebServer(opts: ServeOptions): http.Server {
    */
   const browseDeps: BrowseDeps = opts.browseReveal ? { reveal: opts.browseReveal } : {};
 
+  // F-39：按项目根缓存的专家库（homeDir 跟随 configHomeDir，测试可注入隔离）
+  const expertStores = new Map<string, ExpertStore>();
+  const expertStoreFor = (projectRoot: string | undefined): ExpertStore => {
+    const key = projectRoot ?? '__global__';
+    let store = expertStores.get(key);
+    if (!store) {
+      store = new ExpertStore({ ...(projectRoot ? { projectRoot } : {}), homeDir: opts.configHomeDir ?? opts.skillsHomeDir ?? os.homedir() });
+      expertStores.set(key, store);
+    }
+    return store;
+  };
 
   const routeTable: RouteDef[] = [];
   appendBuiltinHttpRoutes(routeTable, {
@@ -138,7 +164,9 @@ export function createWebServer(opts: ServeOptions): http.Server {
     hub,
     json,
     err,
+    expertStoreFor,
     browseDeps,
+    resetExpertStores: () => expertStores.clear(),
   });
 
   if (opts.routes?.length) appendRoutes(routeTable, opts.routes);

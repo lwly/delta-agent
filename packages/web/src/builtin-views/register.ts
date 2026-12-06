@@ -33,3 +33,9 @@ registerView({
   slot: 'top',
   component: () => import('../views/ProjectsView.vue'),
 });
+registerView({
+  name: 'tasks',
+  path: '/tasks',
+  slot: 'top',
+  component: () => import('../views/TasksView.vue'),
+});
