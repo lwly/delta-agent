@@ -4,8 +4,17 @@
 import type { MemoryStore } from '@delta/core/session';
 
 /** CLI --mode → 会话模式（存储值与引擎值对齐）。 */
-export function normalizeMode(_mode?: string): 'chat' {
-  return 'chat';
+export function normalizeMode(mode?: string): 'react' | 'plan-execute' | 'multi-agent' {
+  switch (mode) {
+    case 'plan':
+    case 'plan-execute':
+      return 'plan-execute';
+    case 'multi':
+    case 'multi-agent':
+      return 'multi-agent';
+    default:
+      return 'react';
+  }
 }
 
 /**

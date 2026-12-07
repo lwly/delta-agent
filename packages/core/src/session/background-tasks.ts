@@ -79,7 +79,7 @@ export class BackgroundTaskManager {
 
     try {
       const adapter = detectShell();
-      const child = spawn(adapter.bin, [...adapter.args, command], {
+      const child = spawn(adapter.bin, adapter.args(command), {
         cwd,
         env: process.env,
         windowsHide: true,

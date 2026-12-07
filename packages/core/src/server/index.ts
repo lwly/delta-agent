@@ -32,3 +32,9 @@ export {
   type BrowseRouteInput,
   type BrowseRouteOutcome,
 } from './browse-routes.js';
+export {
+  handleExpertsRoute,
+  resolveExpertForCreate,
+  listExpertNames,
+  type ExpertsRouteDeps,
+} from './experts-routes.js';

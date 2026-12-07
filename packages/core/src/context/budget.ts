@@ -1,6 +1,7 @@
 import type { BudgetConfig, BudgetState, ChatMessage, Usage } from '@delta/shared';
 import { quotaExceeded } from '../quota/store.js';
 
+/** 上限 ≤ 0 = 不限额（settings.json 的 budget 键可显式传 0 关闭预算限制） */
 export const DEFAULT_SESSION_BUDGET: BudgetConfig = {
   maxTokens: 200_000,
   maxCostUsd: 0.7, // ≈ ¥5
@@ -87,8 +88,12 @@ export class BudgetManager {
     this.reservedTokens = Math.max(0, this.reservedTokens - Math.max(0, Math.floor(n)));
   }
 
-  /** 父预算剩余可派配额 = maxTokens − 已用 − 已预留（下限 0）。 */
+  /**
+   * 父预算剩余可派配额 = maxTokens − 已用 − 已预留（下限 0）。
+   * 不限额（maxTokens ≤ 0）时返回极大值，放行子代理派生（预留仅记账、不做约束）。
+   */
   remainingTokens(): number {
+    if (this.config.maxTokens <= 0) return Number.MAX_SAFE_INTEGER;
     return Math.max(0, this.config.maxTokens - this.usedTokens() - this.reservedTokens);
   }
 
@@ -129,11 +134,18 @@ export class BudgetManager {
   /** Human-readable summary used on graceful termination (US-09) / degraded continuation (方案 D). */
   summarize(mode: 'stop' | 'degraded' = 'stop'): string {
     const t = this.usedTokens();
+    // 不限额（上限 ≤ 0）时不展示百分比分母，改为显式标注
+    const tokenLine = this.config.maxTokens > 0
+      ? `本次任务累计 Token: ${t.toLocaleString()} / ${this.config.maxTokens.toLocaleString()} (${(this.usedTokenPct() * 100).toFixed(1)}%)`
+      : `本次任务累计 Token: ${t.toLocaleString()}（不限额）`;
+    const costLine = this.config.maxCostUsd > 0
+      ? `本次任务累计费用: $${this.state.usedCostUsd.toFixed(4)} / $${this.config.maxCostUsd.toFixed(2)}`
+      : `本次任务累计费用: $${this.state.usedCostUsd.toFixed(4)}（不限额）`;
     return [
       mode === 'degraded' ? '预算耗尽，已降级续跑（子代理停用、单轮输出限长）。' : '预算耗尽，任务已安全停止。',
       // 「本次任务」口径：追加额度后继续跑仍算同一任务（hub 任务账本续接），非上下文占用
-      `本次任务累计 Token: ${t.toLocaleString()} / ${this.config.maxTokens.toLocaleString()} (${(this.usedTokenPct() * 100).toFixed(1)}%)`,
-      `本次任务累计费用: $${this.state.usedCostUsd.toFixed(4)} / $${this.config.maxCostUsd.toFixed(2)}`,
+      tokenLine,
+      costLine,
     ].join('\n');
   }
 

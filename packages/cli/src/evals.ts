@@ -268,9 +268,10 @@ async function runSuiteForProvider(
               },
               budget,
               windowTokens: 200_000,
+              tasks: service.tasks,
             },
             service,
-            engine: resolveEngine('chat'),
+            engine: resolveEngine('react'),
           },
           task,
         );

@@ -15,9 +15,29 @@ import {
 import { FILES, projectConfigDir, userConfigDir } from '@delta/core/paths';
 import { ProviderManager } from '@delta/core/llm';
 import { formatSearchHits } from '@delta/core/search';
+import { ensureExternalAdapters } from '@delta/core/external';
+import { externalAgentBlockLines } from '../external-block.js';
+import {
+  expertListCommand,
+  expertShowCommand,
+  expertImportCommand,
+  expertExportCommand,
+  expertNewCommand,
+  expertTrustCommand,
+  printTrustInfo,
+  askConfirm,
+} from '../expert.js';
 import { runHeadlessCommand, type RunOptions } from '../headless-run.js';
 import { usageCommand, type UsageCommandOptions } from '../usage.js';
 import { doctorCommand } from '../doctor.js';
+import {
+  agentsAddCommand,
+  agentsListCommand,
+  agentsSetModelCommand,
+  agentsTemplatesCommand,
+  agentsModelsCommand,
+  agentsRemoveCommand,
+} from '../agents.js';
 import {
   sandboxStatusCommand,
   sandboxEnableCommand,
@@ -113,6 +133,56 @@ export const BUILTIN_CLI_TOP_LEVEL_COMMANDS = [
 ] as const;
 
 export function mountBuiltinCommands(program: Command): void {
+const expert = program.command('expert').description('F-39 专家库：三层发现 + 会话级召唤');
+expert
+  .command('list')
+  .description('列出全部专家（--verbose 显示被覆盖项与解析错误）')
+  .option('--verbose', '显示被覆盖项与 errors')
+  .action((opts: { verbose?: boolean }) => expertListCommand({ projectRoot: process.cwd(), homeDir: process.env.HOME, verbose: opts.verbose }));
+expert
+  .command('show')
+  .description('查看专家详情（成员 / 工具 / 技能 / 提示词摘要）')
+  .argument('<name>', '专家包名')
+  .action((name: string) => expertShowCommand(name, { projectRoot: process.cwd(), homeDir: process.env.HOME }));
+expert
+  .command('import')
+  .description('导入专家包（zip 或目录）到 user/project 层')
+  .argument('<src>', 'zip 路径或包目录')
+  .option('--layer <layer>', '目标层：user（默认）| project', 'user')
+  .option('--force', '覆盖目标层同名包')
+  .action((src: string, opts: { layer?: string; force?: boolean }) =>
+    expertImportCommand(src, { projectRoot: process.cwd(), homeDir: process.env.HOME, layer: opts.layer, force: opts.force }));
+expert
+  .command('export')
+  .description('导出专家包为 zip（内置专家不可导出）')
+  .argument('<name>', '专家包名')
+  .argument('<out>', '输出 zip 路径')
+  .action((name: string, out: string) => expertExportCommand(name, out, { projectRoot: process.cwd(), homeDir: process.env.HOME }));
+expert
+  .command('new')
+  .description('创建专家骨架（expert.json + agents md）')
+  .argument('<name>', '专家包名')
+  .option('--team', '创建团队骨架（主理人 + 产品/开发成员）')
+  .option('--layer <layer>', '目标层：user（默认）| project', 'user')
+  .option('--display-name <name>', '展示名（缺省 = 包名）')
+  .option('--profession <prof>', '职业（缺省 = 专家/交付团队）')
+  .action((name: string, opts: { team?: boolean; layer?: string; displayName?: string; profession?: string }) =>
+    expertNewCommand(name, {
+      projectRoot: process.cwd(),
+      homeDir: process.env.HOME,
+      team: opts.team,
+      layer: opts.layer,
+      displayName: opts.displayName,
+      profession: opts.profession,
+    }));
+expert
+  .command('trust')
+  .description('记录对专家包的信任（首次召唤确认；版本/工具集变化后需重新确认）')
+  .argument('<name>', '专家包名')
+  .option('--yes', '跳过交互确认（脚本/CI）')
+  .action((name: string, opts: { yes?: boolean }) =>
+    expertTrustCommand(name, { projectRoot: process.cwd(), homeDir: process.env.HOME, yes: opts.yes }));
+
 // ── delta models：Provider Key 本地管理（F-04a）──────────────────────────
 
 const models = program.command('models').description('管理模型 Provider 配置（Key 加密存储于 ~/.delta/models.json）');
@@ -156,6 +226,12 @@ models
         );
       }
     }
+    // F-55 外部 Agent 区块（design-f55 §10）：探测 + registry 注册组合入口，返回值供只读展示。
+    // 副作用说明：探测会把结果落 ~/.delta/external.json（§10 探测结果落盘，只读展示的可接受副作用），
+    // 只探测不安装、不代用户接受许可条款（§16）
+    const detected = await ensureExternalAdapters();
+    console.log('');
+    for (const line of externalAgentBlockLines(detected)) console.log(line);
   });
 
 models
@@ -322,6 +398,61 @@ models
     mgr.setRouting({ ...cfg, enabled: false });
     console.log('✔ 模型路由已停用');
   });
+
+// ── delta agents：F-56 外部 Agent 手动注册（与 Web 向导共用 external.json）─────────
+
+const agents = program.command('agents').description('F-56 外部 Agent 手动注册（模板 / 注册 / 列表 / 移除）');
+agents
+  .command('templates')
+  .description('列出内置外部 Agent 模板（向导第 1 步的可选项）')
+  .action(() => agentsTemplatesCommand());
+agents
+  .command('add')
+  .description('手动注册外部 Agent（upsert：同模板 id 覆盖）')
+  .argument('<templateId>', '模板 id（见 delta agents templates）')
+  .option('--command <command>', '可执行命令（绝对路径或 PATH 裸名；缺省 = 模板 executable）')
+  .option('--name <name>', '显示名称（缺省 = 模板 label）')
+  .option('--description <text>', '一句话描述（可选）')
+  .option('--model <model>', '指定模型（可选；如 glm-5.3 / provider/model，留空用 CLI 默认）')
+  .action(
+    async (
+      templateId: string,
+      opts: { command?: string; name?: string; description?: string; model?: string },
+    ) =>
+      agentsAddCommand({
+        templateId,
+        command: opts.command,
+        name: opts.name,
+        description: opts.description,
+        model: opts.model,
+      }),
+  );
+agents
+  .command('models')
+  .description('F-56 自动获取外部 Agent 支持的模型清单（跑 CLI 列举命令，失败回落静态建议）')
+  .argument('<templateId>', '模板 id（见 delta agents templates）')
+  .option('--command <command>', '可执行命令（缺省 = 模板 executable）')
+  .action(
+    async (templateId: string, opts: { command?: string }) =>
+      agentsModelsCommand({ templateId, command: opts.command }),
+  );
+agents
+  .command('list')
+  .description('列出 external.json 全部条目（手动注册 + 探测缓存）')
+  .action(() => agentsListCommand());
+agents
+  .command('remove')
+  .description('移除手动注册条目（探测缓存条目由探测自动维护）')
+  .argument('<id>', '条目 id（如 cli:codebuddy）')
+  .action((id: string) => agentsRemoveCommand(id));
+agents
+  .command('set-model')
+  .description('修改任意条目（手动/自动探测）的指定模型（空 --model = 清除恢复 CLI 默认）')
+  .argument('<id>', '条目 id（如 cli:claude-code，见 delta agents list）')
+  .option('--model <model>', '指定模型 ID（不传 = 清除）')
+  .action(async (id: string, opts: { model?: string }) =>
+    agentsSetModelCommand({ id, model: opts.model }),
+  );
 
 // ── delta memory：L2 动态记忆管理（memory-design §8）────────────────────
 

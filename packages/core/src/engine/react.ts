@@ -464,7 +464,10 @@ async function* chatStream(
       retriable = true;
     }
 
-    if (streamError && !text && !acc.hasAny()) {
+    // B3：只要本次流以 error 结束就视为失败，与「是否已产出部分文本」无关。
+    // 有部分文本时静默当成功会把截断的 partial text 当终稿（且丢掉后续内容），
+    // 改为重试或显式抛错 —— 重试耗尽时宁可报错也不静默截断。
+    if (streamError) {
       lastError = streamError;
       if (retriable && attempt < maxRetries) continue;
       throw new Error(`llm stream failed: ${streamError}`);

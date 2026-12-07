@@ -1,4 +1,4 @@
-import { describe, expect, it, beforeEach } from 'vitest';
+import { describe, expect, it, beforeEach, vi } from 'vitest';
 import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
@@ -268,5 +268,74 @@ describe('ToolRegistry.executeEach (流式上报)', () => {
     const out: unknown[] = [];
     for await (const item of reg.executeEach([], makeCtx())) out.push(item);
     expect(out).toHaveLength(0);
+  });
+});
+
+// ── B2：run_command 排队分支拒绝冒泡 ─────────────────────────────────────────
+
+describe('ToolRegistry.runWithCmdSlot (B2 排队拒绝)', () => {
+  it('占满 CMD_CONCURRENCY 槽位后，排队的任务抛错 → executeAll 返回错误结果而非悬挂', async () => {
+    const reg = new ToolRegistry();
+    const tool = reg.get('run_command')!;
+    const orig = tool.execute;
+    let n = 0;
+    const gates: Array<() => void> = [];
+    tool.execute = async () => {
+      // 前两个调用占满 CMD_CONCURRENCY=2 个槽位（由闸门控制），第三个从队列进入后抛错
+      if (n++ < 2) {
+        await new Promise<void>((r) => gates.push(r));
+        return ok('ok');
+      }
+      throw new Error('queued crash');
+    };
+
+    try {
+      const p = reg.executeAll(
+        [
+          call('run_command', { command: 'sleep 30' }),
+          call('run_command', { command: 'sleep 30' }),
+          call('run_command', { command: 'echo third' }),
+        ],
+        makeCtx(),
+      );
+      // 前两个占满槽位
+      await vi.waitFor(() => expect(gates).toHaveLength(2));
+      // 放行两个闸门 → 第三个从队列进入执行并抛错；修复前此处 promise 永不 settle
+      gates[0]!();
+      gates[1]!();
+      const results = await p;
+      expect(results[2]!.ok).toBe(false);
+      expect(results[2]!.content).toContain('run_command crashed: queued crash');
+      expect(results[2]!.error).toBe('queued crash');
+      expect(results[0]!.ok).toBe(true);
+    } finally {
+      tool.execute = orig;
+    }
+  });
+
+  it('runWithCmdSlot 排队分支：run() 拒绝时外层 promise reject（无 unhandledRejection）', async () => {
+    const reg = new ToolRegistry() as unknown as {
+      cmdRunning: number;
+      cmdQueue: Array<() => void>;
+      runWithCmdSlot: (fn: () => Promise<string>) => Promise<string>;
+    };
+    // 占满 2 个槽位（闸门控制何时释放）
+    const gates: Array<() => void> = [];
+    const held = [1, 2].map(() =>
+      reg.runWithCmdSlot(() => new Promise<string>((r) => gates.push(() => r('held')))),
+    );
+    held.forEach((h) => h.catch(() => undefined));
+    expect(reg.cmdRunning).toBe(2);
+    expect(reg.cmdQueue).toHaveLength(0);
+
+    const queued = reg.runWithCmdSlot(() => Promise.reject(new Error('boom')));
+    expect(reg.cmdQueue).toHaveLength(1);
+    // 拒绝必须冒泡（修复前外层 promise 永不 settle）；先挂上断言再放行槽位
+    const settle = expect(queued).rejects.toThrow('boom');
+    gates[0]!();
+    await settle;
+    gates[1]!();
+    // 槽位回收干净
+    await vi.waitFor(() => expect(reg.cmdRunning).toBe(0));
   });
 });

@@ -24,8 +24,13 @@ import { readBudgetSetting, readContextWindowSetting } from './settings-store.js
 import { createWebServer } from './http.js';
 import { TerminalManager } from './terminal.js';
 import { BackgroundTaskManager } from '../session/background-tasks.js';
+import { cancelAllExternalRuns } from '../external/lifecycle.js';
+import { Dispatcher } from '../router/dispatcher.js';
+import { WatchdogRegistry } from '../router/watchdog-registry.js';
 import { QuotaStore } from '../quota/store.js';
+import { runPreflight } from '../router/preflight.js';
 import { authorizeRun } from '../gateway/index.js';
+import { isExternalModel } from '../external/registry.js';
 import type { PermissionMode } from '@delta/shared';
 import { noopNotifier, type Notifier } from '../notify/types.js';
 import { RunLog } from '../logging/logger.js';
@@ -164,8 +169,21 @@ export async function createServeRuntime(opts: ServeRuntimeOptions = {}): Promis
   const backgroundTasks = new BackgroundTaskManager();
   // 架构收口 T7：统一预算账本 + 决策等待看护 timer 注册表（进程内单例，内存态）
   const quotaStore = new QuotaStore();
+  const watchdogRegistry = new WatchdogRegistry();
+
+  // ── F-58 调度层装配（design-f58 §12/§13）──────────────────────────────────
+  // Worker 会话事件时钟（watchdog L2c 判据数据源）：订阅 hub 事件流记录每个 Worker
+  // 会话最近一次事件时间（hub 不 import router/，靠运行时注入耦合）；运行结束清理。
+  const workerEventClock = new Map<string, number>();
+  const workerEventUnsubs = new Map<string, () => void>();
+  // dispatcher 在 hub 之后装配（deps 互引），闭包延迟解析
+  let dispatcher: Dispatcher | undefined;
 
   const hub = new SessionHub({
+    // 架构收口 T7：统一预算账本（send 前会话闸门 + 运行结束归账；见 onRunFinished）
+    quota: quotaStore,
+    // 架构收口 T7：决策等待超时看护 timer 收敛进 WatchdogRegistry（同 kind+id 幂等）
+    watchdogTimers: watchdogRegistry,
     service,
     registry,
     resolveProvider: () => resolveProviderFromEnv(undefined), // env → 存储配置，设置页修改后即时生效
@@ -174,7 +192,7 @@ export async function createServeRuntime(opts: ServeRuntimeOptions = {}): Promis
     resolveWindowTokens: () => readContextWindowSetting(),
     // F-32 模型路由：路由规则每次运行即时读取（settings 修改后生效）；目标 provider 走同一解析链
     modelRouter: new ModelRouter(),
-    resolveProviderById: (id: string) => resolveProviderFromEnv(id),
+    resolveProviderById: (id) => resolveProviderFromEnv(id),
     skills,
     hooks,
     // F-33 桌面通知：任务结束 / 确认卡出现时系统级通知（旁路 fire-and-forget）
@@ -183,14 +201,115 @@ export async function createServeRuntime(opts: ServeRuntimeOptions = {}): Promis
     runLog,
     // F-54 会话内后台任务：工具层（run_in_background/task_output）与 HTTP 端点共用同一实例
     backgroundTasks: backgroundTasks,
+    // F-58（T3 接缝）：运行结束透传给 Dispatcher（收敛主路径，§13）
+    onRunFinished: (sessionId, outcome) => {
+      workerEventClock.delete(sessionId);
+      workerEventUnsubs.get(sessionId)?.();
+      workerEventUnsubs.delete(sessionId);
+      dispatcher?.onRunFinished(sessionId, outcome);
+      // 架构收口 T7：运行成本计入 QuotaStore（判据 1：三类调用方同一判定实现）——
+      // worker 会话按 Router 归属记 'subagent' 账本（金额不入 worker_tasks 表，
+      // 费用真相在 usage 聚合）；其余会话记 'session' 账本。maxCostUsd 随最近一轮更新。
+      const row = dispatcher?.workerTasks.findByWorkerSession(sessionId);
+      if (row) quotaStore.record('subagent', row.router_session_id, outcome.costUsd ?? 0);
+      else quotaStore.record('session', sessionId, outcome.costUsd ?? 0, outcome.maxCostUsd);
+    },
+    // F-58（T6 e2e 补缝）：Router 会话 toolContext.dispatcher 的延迟解析——
+    // 缺此注入则 dispatch_task/task_status 在真实 serve 链路恒报 dispatcher_unavailable
+    resolveDispatcher: () => dispatcher,
+    // 架构收口 T4：统一运行前门禁（send() 在 running.set 之前执行；拒绝零副作用）。
+    // external-model-as-router 既有防御收敛进 gateway lifecycle 步骤。
+    runGateway: (req) =>
+      authorizeRun(req, {
+        checkLifecycle: (r) =>
+          r.origin === 'router' && isExternalModel(r.model ?? '')
+            ? {
+                ok: false,
+                reason: 'external_router_model',
+                message: `Router 会话不允许使用外部模型（${r.model}）：外部 agent 的工具集无法收窄，不能担任 Router`,
+              }
+            : { ok: true },
+      }),
   });
 
+  dispatcher = new Dispatcher({
+    workerTasks: service.workerTasks,
+    inbox: service.inbox,
+    // hub.send 全链路复用（阻塞到整轮结束；Dispatcher 不 await，运行结果经 onRunFinished 收敛）
+    send: (sessionId, input) => hub.send(sessionId, input),
+    // 纯读运行态（不触发 zombieReap）——本层唯一存活判定来源（D15）
+    peekRunning: (sessionId) => hub.peekRunning(sessionId),
+    // ⚠️ 契约要求注入但 Dispatcher/watchdog 禁止调用（isRunning 带 zombieReap 副作用，§9.3）
+    isRunning: (sessionId) => hub.isRunning(sessionId),
+    abort: (sessionId) => {
+      hub.abort(sessionId);
+    },
+    // 派单前置门禁：架构收口 T4c——preflight 4 门禁（executor_unresolved / probe_failed /
+    // login_required / plan_unsupported）收敛为 gateway 的 external 一个 step（判据 3：
+    // reason 一一对应透传）；内置引擎（executor 空）经 gateway 归一后同样放行
+    preflight: async (task) => {
+      const gate = await authorizeRun(
+        {
+          origin: task.executor ? 'external' : 'worker',
+          executor: task.executor ?? null,
+          projectId: task.project_id,
+          sessionId: task.worker_session_id ?? undefined,
+          permissionMode: (task.permission_mode as PermissionMode | null) ?? null,
+        },
+        {
+          checkExternal: async (req) => {
+            const r = await runPreflight({ executor: req.executor ?? null, permission_mode: req.permissionMode ?? 'default' });
+            // preflight ①–④ 的 reason（窄联合）⊂ GateReason，一一对应透传（判据 3）
+            return r.ok
+              ? { ok: true }
+              : { ok: false, reason: (r.reason ?? 'probe_failed') as import('../gateway/types.js').GateReason, message: r.message ?? '' };
+          },
+        },
+      );
+      return gate.ok
+        ? { ok: true }
+        : { ok: false, reason: gate.reason, message: gate.message ?? '前置门禁未通过' };
+    },
+    // Worker 会话创建（service 写死 kind='worker'，§7.5）；同时挂上事件时钟订阅
+    createWorkerSession: (projectId, o) => {
+      const s = service.createWorkerSession(projectId, o);
+      workerEventUnsubs.set(
+        s.id,
+        hub.subscribe(s.id, () => {
+          workerEventClock.set(s.id, Date.now());
+        }),
+      );
+      return s;
+    },
+    // 内置 Worker model 推导第一优先：Router 会话当前 model（§7.5）
+    getRouterModel: (routerSessionId) => service.getSession(routerSessionId)?.model ?? null,
+    // done 收敛摘要：取 Worker 会话最后一条非空 assistant 消息（≤400 字，Dispatcher 再截断）
+    getResultSummary: (workerSessionId) => {
+      try {
+        const msgs = service.getHistory(workerSessionId);
+        for (let i = msgs.length - 1; i >= 0; i--) {
+          const m = msgs[i]!;
+          if (m.role === 'assistant' && m.content.trim()) return m.content.trim().slice(0, 400);
+        }
+        return null;
+      } catch {
+        return null; // 会话历史读取失败不阻塞收敛（摘要尽力而为）
+      }
+    },
+    // 看门狗判据（§9）：L2a 文件变更 + work_root、L2c 事件时钟（Worker 订阅流）
+    watchdog: {
+      listFileChanges: (sessionId) => service.changes.list(sessionId).map((c) => ({ path: c.path })),
+      getWorkRoot: (sessionId) => hub.resolveSessionWorkRoot(sessionId) ?? null,
+      lastEventAt: (sessionId) => workerEventClock.get(sessionId) ?? null,
+    },
+  });
   const cronEnvDisabled = process.env.DELTA_CRON_DISABLE_AUTOTICK === '1';
   const cronMode: 'auto' | 'off' = opts.cronScheduler === 'off' || cronEnvDisabled ? 'off' : 'auto';
   const { cronStatus } = registerBuiltinServices(services, {
     log,
     logError,
     runLog,
+    dispatcher,
     cronMode,
     ...(opts.cronExecutor !== undefined ? { cronExecutor: opts.cronExecutor } : {}),
     ...(opts.cronHomeDir !== undefined ? { cronHomeDir: opts.cronHomeDir } : {}),
@@ -222,6 +341,7 @@ export async function createServeRuntime(opts: ServeRuntimeOptions = {}): Promis
     terminal, // F-47：/api/terminal/* + /ws/terminal
     backgroundTasks, // F-54：/api/sessions/:id/background-tasks
     quota: quotaStore, // T7：cron 立即运行的配额账本（与 hub/调度器共用同一实例）
+    dispatcher, // F-58：6 个调度端点（缺省时端点 501）
     // F-22 收口（D3 裁决）：GET /api/status 的 cron 调度器状态数据源
     cronStatus,
     ...(opts.plugins ? { pluginsSnapshot } : {}),
@@ -250,8 +370,18 @@ export async function createServeRuntime(opts: ServeRuntimeOptions = {}): Promis
       server.close();
       terminal.killAll(); // F-47：serve 退出全杀 pty（防孤儿 shell 进程）
       backgroundTasks.killAll(); // F-54：serve 退出全杀后台任务（防孤儿命令进程）
+      // F-58：dispose 不留孤儿任务——abort 所有运行中 Worker 会话，running/preflight
+      // 行收敛 failed(runtime)（failOrphaned 带 WHERE status IN 守卫，若 onRunFinished
+      // 已按 aborted 先收敛则此处自动让位，不二次改写）
+      for (const status of ['running', 'preflight'] as const) {
+        for (const task of service.workerTasks.list({ status })) {
+          if (task.worker_session_id) hub.abort(task.worker_session_id);
+          service.workerTasks.failOrphaned(task.id, 'runtime');
+        }
+      }
       // F-55 AC-55-5：serve 退出全杀运行中的外部 agent 子进程（防孤儿 CLI 进程；
       // 与 backgroundTasks.killAll 同一 dispose 收尾语义，内部单项容错不阻塞其余步骤）
+      await cancelAllExternalRuns();
       await mcp.disconnectAll().finally(() => service.close());
     },
   };

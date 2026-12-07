@@ -591,8 +591,9 @@ export const useChatStore = defineStore('chat', {
       }
     },
 
-    async setPermissionMode(mode: 'plan' | 'default' | 'yolo') {      try {
-        await api.setPermission(this.sessionId, mode);
+    async setPermissionMode(mode: 'plan' | 'default' | 'yolo', opts?: { confirmed?: boolean }) {
+      try {
+        await api.setPermission(this.sessionId, mode, opts?.confirmed === true);
         this.permissionMode = mode;
         const label = mode === 'plan' ? '只读（写/执行类工具将被拒绝）'
           : mode === 'yolo' ? '全部放行（写文件、执行命令不再询问）'

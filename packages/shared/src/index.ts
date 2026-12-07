@@ -289,9 +289,9 @@ export type ConfirmResponder = (req: ConfirmRequest) => Promise<ConfirmDecision>
 // ── Budget ────────────────────────────────────────────────────────────────
 
 export interface BudgetConfig {
-  /** session-level token budget (default 200k) */
+  /** session-level token budget (default 200k); <= 0 = unlimited */
   maxTokens: number;
-  /** session-level cost budget in USD (default ¥5 ≈ 0.7 USD) */
+  /** session-level cost budget in USD (default ¥5 ≈ 0.7 USD); <= 0 = unlimited */
   maxCostUsd: number;
   /** optional task-level budget; disabled by default (decision #7) */
   task?: { maxTokens: number; maxCostUsd: number };

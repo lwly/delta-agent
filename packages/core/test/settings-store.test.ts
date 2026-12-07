@@ -65,12 +65,13 @@ describe('server/settings-store（会话预算设置）', () => {
     expect(readBudgetSetting(home)).toEqual({ maxCostUsd: 2.5 });
   });
 
-  it('非法值抛错（正数校验）', () => {
-    expect(() => writeBudgetSetting({ maxTokens: 0 }, home)).toThrow(/maxTokens/);
+  it('0 = 不限额（合法）；负数抛错', () => {
+    writeBudgetSetting({ maxTokens: 0, maxCostUsd: 0 }, home);
+    expect(readBudgetSetting(home)).toEqual({ maxTokens: 0, maxCostUsd: 0 });
     expect(() => writeBudgetSetting({ maxTokens: -5 }, home)).toThrow(/maxTokens/);
     expect(() => writeBudgetSetting({ maxCostUsd: -1 }, home)).toThrow(/maxCostUsd/);
     // 抛错后文件不被破坏
-    expect(readBudgetSetting(home)).toEqual({});
+    expect(readBudgetSetting(home)).toEqual({ maxTokens: 0, maxCostUsd: 0 });
   });
 
   it('坏 JSON settings.json 读取降级为空（不抛错）', async () => {

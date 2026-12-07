@@ -336,9 +336,11 @@ export class ToolRegistry {
       });
     };
     if (this.cmdRunning < CMD_CONCURRENCY) return run();
-    return new Promise<T>((resolve) => {
+    return new Promise<T>((resolve, reject) => {
       this.cmdQueue.push(() => {
-        run().then(resolve);
+        // B2：拒绝必须冒泡到 executeOne 的 .catch(errResult)，否则排队任务抛错时
+        // 外层 promise 永不 settle（executeEach 永久悬挂）+ unhandledRejection
+        run().then(resolve, reject);
       });
     });
   }
