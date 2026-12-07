@@ -5,7 +5,7 @@ import * as os from 'node:os';
 import type { AgentEvent, ChatMessage, ChatRequest, LLMProvider, StreamEvent, ToolCall } from '@delta/shared';
 import { BudgetManager } from '../src/context/budget.js';
 import { ToolRegistry } from '../src/tools/registry.js';
-import { runReAct, type RunContext } from '../src/engine/react.js';
+import { runReAct, pushUserNote, type RunContext } from '../src/engine/react.js';
 import type { ToolContext } from '../src/tools/types.js';
 
 /** Scripted mock provider: pops one response per chat() call. */
@@ -467,5 +467,154 @@ describe('F-42 summarize routing', () => {
     expect(usages.every((u) => u.model === 'mock-model')).toBe(true);
     const done = events.find((e): e is Extract<AgentEvent, { type: 'done' }> => e.type === 'done')!;
     expect(done.usage.inputTokens).toBe(15);
+  });
+});
+
+// ── P1-1：user 注记角色交替（pushUserNote）────────────────────────────────
+
+/**
+ * 断言请求消息里不存在「user 紧跟 user/tool」的相邻同侧角色——
+ * Anthropic convertMessages 把 tool 结果映射为 user，这种相邻会 400 roles must alternate。
+ * 相邻 tool-tool 正常存在（同一轮多个工具结果），不在检查范围。
+ */
+function expectNoAdjacentUserTurns(req: ChatRequest, label: string): void {
+  for (let i = 1; i < req.messages.length; i++) {
+    const prev = req.messages[i - 1]!;
+    const cur = req.messages[i]!;
+    if (cur.role === 'user' && (prev.role === 'user' || prev.role === 'tool')) {
+      throw new Error(`${label}: 相邻 user 侧消息 #${i - 1}(${prev.role}) → #${i}(user)`);
+    }
+  }
+}
+
+describe('pushUserNote 角色交替（P1-1）', () => {
+  it('helper 直测：上一条 user/tool 时并入 content，上一条 assistant 时新建 user', () => {
+    // user 分支：并入
+    const msgs1: ChatMessage[] = [{ role: 'user', content: '原始输入' }];
+    pushUserNote(msgs1, '提示A');
+    expect(msgs1).toHaveLength(1);
+    expect(msgs1[0]!.content).toBe('原始输入\n\n提示A');
+    expect(msgs1[0]!.tokens).toBeGreaterThan(0);
+
+    // tool 分支：并入（不新建 user，避免与 tool 结果相邻）
+    const msgs2: ChatMessage[] = [
+      { role: 'assistant', content: '', toolCalls: [] },
+      { role: 'tool', content: '工具结果', toolCallId: 'c1' },
+    ];
+    pushUserNote(msgs2, '提示B');
+    expect(msgs2).toHaveLength(2);
+    expect(msgs2[1]!.role).toBe('tool');
+    expect(msgs2[1]!.content).toBe('工具结果\n\n提示B');
+    expect(msgs2[1]!.tokens).toBeGreaterThan(0);
+
+    // assistant 分支：新建 user
+    const msgs3: ChatMessage[] = [{ role: 'assistant', content: '思考中' }];
+    pushUserNote(msgs3, '提示C');
+    expect(msgs3).toHaveLength(2);
+    expect(msgs3[1]!.role).toBe('user');
+    expect(msgs3[1]!.content).toBe('提示C');
+    expect(msgs3[1]!.tokens).toBeGreaterThan(0);
+  });
+
+  it('helper 直测：连续多次注记并入同一条 tool 消息，tokens 有限且为正（无 NaN/负值）', () => {
+    const msgs: ChatMessage[] = [
+      { role: 'assistant', content: '', toolCalls: [] },
+      { role: 'tool', content: '结果A', toolCallId: 'c1' },
+    ];
+    pushUserNote(msgs, '注记1');
+    pushUserNote(msgs, '注记2');
+    expect(msgs).toHaveLength(2); // 不新增消息，两次注记都并入同一条 tool
+    expect(msgs[1]!.role).toBe('tool');
+    expect(msgs[1]!.content).toBe('结果A\n\n注记1\n\n注记2');
+    expect(Number.isFinite(msgs[1]!.tokens)).toBe(true);
+    expect(msgs[1]!.tokens!).toBeGreaterThan(0);
+  });
+
+  it('预算降级注记：上一条为 tool 消息时并入，不产生相邻同侧角色', async () => {
+    const provider = new CapturingProvider([
+      { toolCalls: [{ id: 'c1', name: 'list_dir', argsJson: '{}' }], usage: { input: 2_000, output: 0 } },
+      { text: '降级后完成', usage: { input: 100, output: 10 } },
+    ]);
+    const events = await collect(
+      runReAct(
+        makeCtx(provider, {
+          budget: new BudgetManager({ maxTokens: 1_000, maxCostUsd: 1000 }),
+          budgetDegrade: true,
+          toolContext: { ...makeCtx(provider).toolContext, projectRoot: tmpRoot },
+        }),
+        [],
+        'hi',
+      ),
+    );
+    expect(events.some((e) => e.type === 'budget_degraded')).toBe(true);
+    // 每个请求都满足角色交替（无相邻 user 侧消息）
+    provider.requests.forEach((r, i) => expectNoAdjacentUserTurns(r, `降级请求#${i}`));
+    // 降级注记并入了上一条 tool 消息的 content（不再新建 user 消息）
+    const lastMsg = provider.requests[1]!.messages[provider.requests[1]!.messages.length - 1]!;
+    expect(lastMsg.role).toBe('tool');
+    expect(lastMsg.content).toContain('已降级续跑');
+  });
+
+  it('wrapUp 收尾注记：并入上一条 tool 消息，收尾总结照常产出', async () => {
+    const provider = new CapturingProvider([
+      { toolCalls: [{ id: 'c1', name: 'list_dir', argsJson: '{}' }], usage: { input: 999_999, output: 5 } },
+      { text: '收尾总结：已完成勘察', usage: { input: 50, output: 10 } },
+    ]);
+    const events = await collect(
+      runReAct(
+        makeCtx(provider, {
+          budget: new BudgetManager({ maxTokens: 1_000, maxCostUsd: 1000 }),
+          toolContext: { ...makeCtx(provider).toolContext, projectRoot: tmpRoot },
+        }),
+        [],
+        'hi',
+      ),
+    );
+    expect(events.some((e) => e.type === 'budget_exhausted')).toBe(true);
+    provider.requests.forEach((r, i) => expectNoAdjacentUserTurns(r, `wrapUp请求#${i}`));
+    // 收尾轮是第二次 chat 调用（tools: [] 的纯文本请求），注记并入了 tool 消息
+    const wrapReq = provider.requests[1]!;
+    const lastMsg = wrapReq.messages[wrapReq.messages.length - 1]!;
+    expect(lastMsg.role).toBe('tool');
+    expect(lastMsg.content).toContain('预算已耗尽');
+    const text = events
+      .filter((e): e is Extract<AgentEvent, { type: 'text_delta' }> => e.type === 'text_delta')
+      .map((e) => e.text)
+      .join('');
+    expect(text).toBe('收尾总结：已完成勘察');
+  });
+
+  it('工具连续失败≥3 注记：并入第三次 tool 结果，不产生相邻同侧角色', async () => {
+    const registry = new ToolRegistry();
+    registry.register({
+      name: 'always_fail',
+      description: '总是失败的模拟工具',
+      schema: { type: 'object' },
+      danger: 'safe',
+      execute: async () => ({ callId: '', name: 'always_fail', ok: false, content: 'boom' }),
+    });
+    const toolCall = { id: 'c1', name: 'always_fail', argsJson: '{}' };
+    const provider = new CapturingProvider([
+      { toolCalls: [toolCall] },
+      { toolCalls: [toolCall] },
+      { toolCalls: [toolCall] },
+      { text: '换个思路完成' },
+    ]);
+    const events = await collect(
+      runReAct(
+        makeCtx(provider, { registry, toolContext: { ...makeCtx(provider).toolContext, projectRoot: tmpRoot } }),
+        [],
+        'hi',
+      ),
+    );
+    expect(events[events.length - 1]!.type).toBe('done');
+    // 前三个请求都是工具轮 + 第 4 个是文本收尾轮
+    expect(provider.requests).toHaveLength(4);
+    provider.requests.forEach((r, i) => expectNoAdjacentUserTurns(r, `失败注记请求#${i}`));
+    // 连续失败≥3 注记并入了第三次 tool 结果的 content
+    const lastMsg = provider.requests[3]!.messages[provider.requests[3]!.messages.length - 1]!;
+    expect(lastMsg.role).toBe('tool');
+    expect(lastMsg.content).toContain('连续失败 3 次');
+    expect(lastMsg.content).toContain('boom');
   });
 });

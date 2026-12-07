@@ -1,10 +1,11 @@
 /**
- * B3 —— chatStream 部分流错误被当成功的回归单测。
+ * B3 / P1-2 —— chatStream 部分流错误的回归单测。
  *
  * 关键场景：provider 先产出部分文本（text_delta）再发 error 事件。
- * 修复前：`streamError && !text && !acc.hasAny()` 只覆盖「零产出」的错误，
- * 已有 partial text 时错误被忽略、截断文本被静默当终稿。
- * 修复后：任何流错误都进入重试/抛错路径，绝不把 partial text 当 success 返回。
+ * B3 修复：任何流错误都进入重试/抛错路径，绝不把 partial text 当 success 返回。
+ * P1-2 修正：已向 UI 下发过 text_delta 的失败尝试不再重试——hub/Web 按 delta 即时
+ * 累计，重试会让「失败尝试的 partial + 重试全文」一起落库/渲染（历史重复内容），
+ * 改为显式 fatal error 终止本轮。零产出（text 为空）的错误仍走重试，行为不变。
  */
 import { describe, expect, it } from 'vitest';
 import type { AgentEvent, ChatMessage, ChatRequest, LLMProvider, StreamEvent } from '@delta/shared';
@@ -70,34 +71,43 @@ async function collect(gen: AsyncIterable<AgentEvent>): Promise<AgentEvent[]> {
   return out;
 }
 
-describe('chatStream 部分流错误（B3）', () => {
-  it('partial text + retriable 错误 → 重试并返回重试后的完整文本，不静默截断', async () => {
+describe('chatStream 部分流错误（B3 / P1-2）', () => {
+  // P1-2：已下发过 text_delta 的失败尝试不再重试——重试会让 partial 与重试全文
+  // 一起落库/渲染（hub assistantText += 与 Web streamingText += 均不回撤）。
+  it('partial text + retriable 错误 → 不重试，显式 fatal error，provider 只调 1 次', async () => {
     const provider = new StreamScriptProvider([
       // 第一次：先吐部分文本，再流中断（可重试）
       () => [
         { type: 'text_delta', text: '部分' },
         { type: 'error', message: 'mid-stream reset', retriable: true },
       ],
-      // 重试：完整答案
+      // 若发生重试会产出「重试全文」——按 P1-2 语义不应发生
       () => [
-        { type: 'text_delta', text: '完整' },
-        { type: 'text_delta', text: '答案' },
+        { type: 'text_delta', text: '重试全文' },
         { type: 'usage', input: 10, output: 5 },
         { type: 'done' },
       ],
     ]);
     const events = await collect(runReAct(makeCtx(provider), [], 'hi'));
-    // 触发了一次重试
-    expect(provider.calls).toBe(2);
-    // 不产生 error 事件（成功重试），正常 done 收尾
-    expect(events.some((e) => e.type === 'error')).toBe(false);
-    expect(events[events.length - 1]!.type).toBe('done');
-    // 终稿 = 重试轮的完整文本，不含截断的旧 partial text 拼接成「最终结论」
+    // 已下发过文本：不重试，provider 只被调用 1 次
+    expect(provider.calls).toBe(1);
+    // 显式 fatal error（hub/Web 据此终止本轮，而不是拿 partial + 重试全文的拼接当终稿）
+    const err = events.find((e): e is Extract<AgentEvent, { type: 'error' }> => e.type === 'error');
+    expect(err).toBeDefined();
+    expect(err!.fatal).toBe(true);
+    expect(err!.message).toContain('llm stream failed');
+    expect(err!.message).toContain('mid-stream reset');
+    // 不产生第二次成功终稿（无第二轮 turn_start，无「重试全文」）
+    expect(events.some((e) => e.type === 'turn_start' && e.turn === 2)).toBe(false);
     const deltas = events
       .filter((e): e is Extract<AgentEvent, { type: 'text_delta' }> => e.type === 'text_delta')
       .map((e) => e.text)
       .join('');
-    expect(deltas).toBe('部分完整答案');
+    // 只下发过失败尝试的 partial 文本，无重复拼接
+    expect(deltas).toBe('部分');
+    expect(deltas).not.toContain('重试全文');
+    // done 收尾仍在（finally 兜底）
+    expect(events[events.length - 1]!.type).toBe('done');
   });
 
   it('partial text + 非 retriable 错误 → 显式 error 事件，绝不把 partial text 当 success', async () => {
