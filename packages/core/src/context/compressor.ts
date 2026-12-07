@@ -97,6 +97,33 @@ export function shouldCompact(messages: ChatMessage[], deps: CompressorDeps): bo
 }
 
 /**
+ * 把滚动摘要合并进 keepZone 前部（导出以便单测覆盖两个分支）。
+ *
+ * B4：摘要固定注入为 user 角色；若 keepZone 首条也是 user，直接插入新消息会产生
+ * 连续两条 user —— Anthropic convertMessages 不合并 user+user，下一次请求 400
+ * 「roles must alternate」打断会话。因此 keepZone 首条为 user 时把摘要前缀拼进
+ * 该条消息的 content（保持类型不变），否则维持「摘要作为独立 user 消息」的现状。
+ */
+export function mergeSummaryIntoKeepZone(summary: string, keepZone: ChatMessage[]): ChatMessage[] {
+  const summaryBlock = `<context_summary>\n${summary}\n</context_summary>\n（以上为早前对话的滚动摘要，原始细节已压缩）`;
+
+  const first = keepZone[0];
+  if (first && first.role === 'user') {
+    const merged: ChatMessage = {
+      ...first,
+      content: `${summaryBlock}\n\n${first.content}`,
+      // 保留既有 token 估算（含图片附件的口径），叠加摘要段的估算
+      tokens: (first.tokens ?? estimateTextTokens(first.content)) + estimateTextTokens(summaryBlock),
+    };
+    return [merged, ...keepZone.slice(1)];
+  }
+
+  const summaryMessage: ChatMessage = { role: 'user', content: summaryBlock };
+  summaryMessage.tokens = estimateTextTokens(summaryBlock);
+  return [summaryMessage, ...keepZone];
+}
+
+/**
  * Run one compaction pass:
  *  1. partition keep/compact zones
  *  2. fold large tool results in compact zone
@@ -133,15 +160,9 @@ export async function compact(
 
   const summary = await deps.summarize(prevSummary, transcript);
 
-  // Rolling summary is injected as a user-role context block at the front of
-  // the keep zone (assistant-visible), structured per 技术方案 §6.2.
-  const summaryMessage: ChatMessage = {
-    role: 'user',
-    content: `<context_summary>\n${summary}\n</context_summary>\n（以上为早前对话的滚动摘要，原始细节已压缩）`,
-  };
-  summaryMessage.tokens = estimateTextTokens(summaryMessage.content);
-
-  const out = [summaryMessage, ...keepZone];
+  // 滚动摘要注入 keepZone 前部（assistant 可见），结构见技术方案 §6.2；
+  // 角色交替保证见 mergeSummaryIntoKeepZone（B4）
+  const out = mergeSummaryIntoKeepZone(summary, keepZone);
   const afterTokens = estimateMessagesTokens(out);
   return { messages: out, summary, beforeTokens, afterTokens };
 }

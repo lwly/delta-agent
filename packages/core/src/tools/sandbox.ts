@@ -21,6 +21,23 @@ export async function resolveInSandbox(projectRoot: string, userPath: string): P
   if (real && real !== root && !real.startsWith(root + path.sep)) {
     throw new AgentError(`symlink target escapes project sandbox: ${userPath}`, false);
   }
+  // B5：沿路径向上找最深「已存在」祖先做 realpath 校验。
+  // 覆盖「中间目录是指向根外的符号链接（如 sub -> /etc）、叶子尚不存在」的写逃逸：
+  // 此时 realpath(叶子) 因 ENOENT 被吞成 undefined，上面的检查直接放行。
+  // （对已存在目标行为不变：首个 probe 即 resolved，与上面的检查等价，可参照 files/browse.ts 的 resolveInRoot）
+  let probe = resolved;
+  for (;;) {
+    const realProbe = await fs.realpath(probe).catch(() => undefined);
+    if (realProbe !== undefined) {
+      if (realProbe !== root && !realProbe.startsWith(root + path.sep)) {
+        throw new AgentError(`symlink target escapes project sandbox: ${userPath}`, false);
+      }
+      break;
+    }
+    const parent = path.dirname(probe);
+    if (parent === probe) break; // 到达文件系统根仍未解析成功：由上层词法检查兜底
+    probe = parent;
+  }
   return resolved;
 }
 

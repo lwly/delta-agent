@@ -5,6 +5,7 @@ import {
   foldToolResults,
   shouldCompact,
   compact,
+  mergeSummaryIntoKeepZone,
   TOOL_RESULT_FOLD_LIMIT,
   type CompressorDeps,
 } from '../src/context/compressor.js';
@@ -83,10 +84,20 @@ describe('compact', () => {
   it('produces summary + keep zone and reduces tokens', async () => {
     const messages = Array.from({ length: 12 }, (_, i) => turn(i, TOOL_RESULT_FOLD_LIMIT + 500)).flat();
     const result = await compact(messages, '', deps);
+    // B4：摘要并入 keepZone 首条 user 消息，不再新增独立摘要消息
     expect(result.messages[0]!.content).toContain('<context_summary>');
-    // 12 turns -> compact 6, keep 6 + 1 summary message = 19
-    expect(result.messages).toHaveLength(19);
+    expect(result.messages[0]!.content).toContain('question 6');
+    // 12 turns -> compact 6, keep 6（摘要并入首条，总数即 keepZone 长度）
+    expect(result.messages).toHaveLength(18);
     expect(result.afterTokens).toBeLessThan(result.beforeTokens);
+  });
+
+  it('compact 后消息序列无相邻同角色（B4：Anthropic roles must alternate）', async () => {
+    const messages = Array.from({ length: 12 }, (_, i) => turn(i)).flat();
+    const result = await compact(messages, '', deps);
+    for (let i = 1; i < result.messages.length; i++) {
+      expect(result.messages[i]!.role).not.toBe(result.messages[i - 1]!.role);
+    }
   });
 
   it('is a no-op when nothing to compact', async () => {
@@ -94,5 +105,48 @@ describe('compact', () => {
     const result = await compact(messages, 'old', deps);
     expect(result.messages).toBe(messages);
     expect(result.summary).toBe('old');
+  });
+});
+
+describe('mergeSummaryIntoKeepZone (B4)', () => {
+  const summary = '这是一段滚动摘要';
+
+  it('keepZone 首条为 user：摘要并入该条 content，消息数不变', () => {
+    const keepZone: ChatMessage[] = [
+      { role: 'user', content: 'question 6', tokens: 20 },
+      { role: 'assistant', content: 'answer 6', tokens: 10 },
+    ];
+    const out = mergeSummaryIntoKeepZone(summary, keepZone);
+    expect(out).toHaveLength(2);
+    expect(out[0]!.role).toBe('user');
+    expect(out[0]!.content).toContain('<context_summary>');
+    expect(out[0]!.content).toContain('question 6');
+    // 摘要段在前，原内容紧随其后
+    expect(out[0]!.content.indexOf('<context_summary>')).toBeLessThan(out[0]!.content.indexOf('question 6'));
+    // tokens 叠加摘要段估算
+    expect(out[0]!.tokens).toBeGreaterThan(20);
+    expect(out[1]).toBe(keepZone[1]);
+  });
+
+  it('keepZone 首条非 user：摘要仍为独立 user 消息（现状分支）', () => {
+    const keepZone: ChatMessage[] = [
+      { role: 'assistant', content: 'answer 6', tokens: 10 },
+      { role: 'user', content: 'question 7', tokens: 10 },
+    ];
+    const out = mergeSummaryIntoKeepZone(summary, keepZone);
+    expect(out).toHaveLength(3);
+    expect(out[0]!.role).toBe('user');
+    expect(out[0]!.content).toContain('<context_summary>');
+    expect(out[1]!.role).toBe('assistant');
+    // 无相邻同角色
+    for (let i = 1; i < out.length; i++) {
+      expect(out[i]!.role).not.toBe(out[i - 1]!.role);
+    }
+  });
+
+  it('空 keepZone：仅返回摘要消息', () => {
+    const out = mergeSummaryIntoKeepZone(summary, []);
+    expect(out).toHaveLength(1);
+    expect(out[0]!.role).toBe('user');
   });
 });
