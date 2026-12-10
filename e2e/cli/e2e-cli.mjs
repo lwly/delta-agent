@@ -293,6 +293,62 @@ if (process.platform !== 'win32') {
   }
 }
 
+// ── ⑩ F-61 §3.5：delta acp serve（stdio JSON-RPC）initialize → session/new → prompt ──
+{
+  const yolo = spawnSync(TSX, [CLI_ENTRY, 'acp', 'serve', '--permission', 'yolo'], {
+    cwd: projectDir,
+    encoding: 'utf8',
+    timeout: 20_000,
+    env: { ...process.env, HOME: home, USERPROFILE: home, DELTA_FAKE_PROVIDER: 'scripted' },
+  });
+  check('ACP --permission yolo 拒绝启动', yolo.status === 1 && yolo.stderr.includes('仅支持 plan | default'), `code=${yolo.status} stderr=${(yolo.stderr ?? '').slice(0, 160)}`);
+
+  const child = spawn(TSX, [CLI_ENTRY, 'acp', 'serve'], {
+    cwd: projectDir,
+    env: { ...process.env, HOME: home, USERPROFILE: home, DELTA_FAKE_PROVIDER: 'scripted', DELTA_FAKE_CHUNK_DELAY_MS: '0' },
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  const frames = [];
+  const nonJson = [];
+  const waiters = new Map();
+  let buf = '';
+  child.stdout.on('data', (d) => {
+    buf += d;
+    for (let i = buf.indexOf('\n'); i >= 0; i = buf.indexOf('\n')) {
+      const line = buf.slice(0, i);
+      buf = buf.slice(i + 1);
+      let m;
+      try {
+        m = JSON.parse(line);
+      } catch {
+        if (line.trim()) nonJson.push(line);
+        continue;
+      }
+      frames.push(m);
+      if (m.id !== undefined && !m.method) waiters.get(m.id)?.(m);
+    }
+  });
+  const rpc = (id, method, params) =>
+    Promise.race([
+      new Promise((resolve) => {
+        waiters.set(id, resolve);
+        child.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', id, method, params })}\n`);
+      }),
+      new Promise((resolve) => setTimeout(() => resolve({ error: { message: 'timeout' } }), 60_000)),
+    ]);
+  const init = await rpc(1, 'initialize', { protocolVersion: 1 });
+  check('ACP initialize 回包 agentInfo=delta', init.result?.agentInfo?.name === 'delta', JSON.stringify(init));
+  const created = await rpc(2, 'session/new', { cwd: projectDir, mcpServers: [] });
+  const sessionId = created.result?.sessionId;
+  check('ACP session/new 返回 sessionId', typeof sessionId === 'string', JSON.stringify(created));
+  const prompted = await rpc(3, 'session/prompt', { sessionId, prompt: [{ type: 'text', text: '读取 note.txt 并总结' }] });
+  check('ACP session/prompt 回包 stopReason=end_turn', prompted.result?.stopReason === 'end_turn', JSON.stringify(prompted));
+  const kinds = new Set(frames.filter((m) => m.method === 'session/update').map((m) => m.params.update.sessionUpdate));
+  check('ACP 流式 update 含 tool_call 与 agent_message_chunk', kinds.has('tool_call') && kinds.has('agent_message_chunk'), [...kinds].join(','));
+  check('ACP stdout 只含协议帧', nonJson.length === 0, nonJson.slice(0, 3).join(' | '));
+  child.kill('SIGKILL');
+}
+
 await fsp.rm(tmp, { recursive: true, force: true }).catch(() => undefined);
 console.log(failed === 0 ? '\n✔ CLI E2E 全部通过' : `\n✘ ${failed} 项失败`);
 process.exit(failed === 0 ? 0 : 1);

@@ -45,6 +45,10 @@
       "types": "./dist/cron/index.d.ts",
       "default": "./dist/cron/index.js"
     },
+    "./acp-server": {
+      "types": "./dist/acp-server/index.d.ts",
+      "default": "./dist/acp-server/index.js"
+    },
     "./git": {
       "types": "./dist/git/index.d.ts",
       "default": "./dist/git/index.js"

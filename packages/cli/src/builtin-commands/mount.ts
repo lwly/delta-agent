@@ -28,6 +28,7 @@ import {
   askConfirm,
 } from '../expert.js';
 import { runHeadlessCommand, type RunOptions } from '../headless-run.js';
+import { acpServeCommand, type AcpServeOptions } from '../acp-serve.js';
 import { usageCommand, type UsageCommandOptions } from '../usage.js';
 import { doctorCommand } from '../doctor.js';
 import {
@@ -118,6 +119,7 @@ export const BUILTIN_CLI_TOP_LEVEL_COMMANDS = [
   'migrate',
   'search',
   'serve',
+  'acp',
   'hooks',
   'evals',
   'sandbox',
@@ -675,6 +677,18 @@ program
     };
     process.on('SIGINT', shutdown);
     process.on('SIGTERM', shutdown);
+  });
+// ── delta acp serve：F-61 §3.5 以 ACP server 形态对外暴露执行后端 ─────────
+
+program
+  .command('acp')
+  .description('ACP（Agent Client Protocol）接入')
+  .command('serve')
+  .description('以 ACP server 形态在 stdio 上提供 delta 执行后端（供 BotMaestro / Orchestra 等编排层派活）')
+  .option('--db <path>', 'SQLite 数据库路径（默认 ~/.delta/agent.db）')
+  .option('--permission <mode>', '新会话权限档：plan（只读）| default（写操作经 ACP request_permission 确认）', 'default')
+  .action(async (opts: AcpServeOptions) => {
+    await acpServeCommand(opts);
   });
 // ── delta hooks：F-27 生命周期钩子配置查看 ──────────────────────────────
 
