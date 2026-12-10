@@ -60,7 +60,7 @@ web —— 独立前端包，通过 HTTP/SSE 与 host 通信，不 import core �
 
 - 跨 package 改动前先确认依赖方向合法；不得在 shared 中引入 core/cli 类型，不得让 core 反向感知 cli/web。
 - 新增能力优先在既有抽象上扩展：Provider 接入层、工具注册表（ToolRegistry）、MCP 客户端、Skills 加载器、权限档位、记忆分层（L1 会话 / L2 SQLite 动态 / L3 静态 MD）、内置插件包；不旁路另起一套。
-- `packages/core/src/server/http.ts` 是 REST API 路由所在；新路由按收口方案优先走 `plugin-builtin-routes` 声明式路由表，不再往 http.ts 手写 if/else 里堆。
+- REST 路由已收口为声明式路由表：实现落在 `packages/core/src/server/builtin-routes/*.ts`（按领域分组），`@delta/plugin-builtin-routes` 只是转出 `BUILTIN_HTTP_ROUTE_GROUPS` 的薄壳；`packages/core/src/server/http.ts` 只做分发，新路由加路由组，不往 http.ts 手写分支。`plugins/*` 与 `host` 均为转出 core 的薄壳，业务代码写在 core。
 - 运行前门禁（权限/配额/scope）以 `RunGateway` 收口方案为目标，不在各入口自行复制校验。
 
 ### 范围纪律
@@ -73,7 +73,7 @@ web —— 独立前端包，通过 HTTP/SSE 与 host 通信，不 import core �
 
 ### 环境与构建
 
-- Node >= 20，pnpm 9.15.9；`@delta/shared`、`@delta/core` 的类型入口指向 `dist/*.d.ts`，单独跑某包 typecheck 前需先 `pnpm build:deps`。
+- Node >= 20，pnpm 9.15.9；仓库带 `.nvmrc`（20），本机 nvm 默认若为 18 需先 `nvm use`——pnpm 全局 shim 会沿用 PATH 中的 node，v18 下 `pnpm test` 会被 `verify-node.mjs` 拦截；`@delta/shared`、`@delta/core` 的类型入口指向 `dist/*.d.ts`，单独跑某包 typecheck 前需先 `pnpm build:deps`。
 - `delta serve` 默认托管 cron 调度器；本地调试可用 `DELTA_CRON_DISABLE_AUTOTICK=1` 关闭。
 
 ### 提交前门禁（必须通过）

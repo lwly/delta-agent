@@ -1,6 +1,6 @@
 # F-61 设计提案：Agent 指挥台（External Agent Fleet Control Plane）
 
-> 状态：**提案 r2（待评审）** ｜ 日期：2026-12-04 ｜ 编号：F-61（F-60 之后第一个空闲号）
+> 状态：**r3 已裁决（2026-12-10，§7 全按推荐口径），进入实施** ｜ 日期：2026-12-04 ｜ 编号：F-61（F-60 之后第一个空闲号）
 > 上游依赖：F-55（外部 CLI Agent 接入，已交付）、F-58（Router–Worker 调度，已交付）、F-22（cron）、F-31（成本报表）
 > 一句话定位：**delta 不做第 N 个 harness，做 harness 之上的指挥台**——统一调度、看护、核算所有 agent（内置三引擎 + claude-code / codex / 任意 ACP agent）。
 
@@ -115,11 +115,13 @@ F-61 的答案是把这三问做成产品能力。
 | 订阅成本被误解为「免费」 | 报表口径沿用「未计量」文案，不显示 ¥0.00 |
 | fleet.json 规则格式过度设计 | v1 只支持「关键词/标签 → executor」单层规则，不做表达式引擎 |
 
-## 7. 待评审决策点
+## 7. 评审裁决（2026-12-10：全按推荐）
 
-1. F-61 编号是否可用（本文按 F-60 顺延取 F-61）；
-2. 失败转移是否允许「外部 → 内置引擎」的跨类转移（本稿允许，因为内置引擎永远可用；若认为语义混乱可收紧为仅外部间转移）；
-3. fleet.json 放用户级还是项目级（本稿两级都支持，项目覆盖用户，对齐 SkillLayer 语义）；
-4. 竞速是否值得进 P3（建议先不做）；
-5. **（r2 新增）** §3.5 优先接哪一侧：Orchestra 的 Provider 适配器（Python 侧）还是 BotMaestro 的 driver（TS 侧）？BotMaestro 同为 TS 技术栈、且 ACP 语义同构，接入成本更低，建议先行；
-6. **（r2 新增）** delta ACP server 模式是对外开源卖点，是否顺带把 F-55 的 client 侧三档适配器复用到 server 侧权限语义（ACP `session/request_permission` 反向桥接 delta 的 ConfirmDecision）。
+| # | 决策点 | 裁决 |
+| --- | --- | --- |
+| 1 | F-61 编号 | **采用 F-61** |
+| 2 | 失败转移是否允许「外部 → 内置引擎」跨类转移 | **允许**（内置引擎恒可用）；上限 1 次、显式指定不转移、preflight 失败不转移等红线不变 |
+| 3 | fleet.json 层级 | **用户级 `~/.delta/fleet.json` + 项目级 `<project>/.delta/fleet.json` 两级，项目覆盖用户**（对齐 SkillLayer 语义） |
+| 4 | 竞速是否进 P3 | **不做**（维持 §4 红线） |
+| 5 | §3.5 优先接入侧 | **先接 BotMaestro**（TS 同栈、ACP 语义同构）；Orchestra 后续 |
+| 6 | ACP server 是否复用 client 侧权限语义 | **复用**：ACP `session/request_permission` 反向桥接 delta 的 ConfirmDecision，权限三档不可绕过 |
