@@ -81,4 +81,5 @@ export const BUILTIN_HTTP_ROUTE_GROUPS = [
   'search',
   'system',
   'context',
+  'fleet',
 ] as const;

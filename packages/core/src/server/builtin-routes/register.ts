@@ -19,6 +19,7 @@ import { appendBrowseBuiltinRoutes } from './browse.js';
 import { appendExpertsBuiltinRoutes } from './experts.js';
 import { appendTerminalBuiltinRoutes } from './terminal.js';
 import { appendExternalAgentsBuiltinRoutes } from './external-agents.js';
+import { appendFleetBuiltinRoutes } from './fleet.js';
 import { appendMemoryBuiltinRoutes } from './memory.js';
 import { appendUsageBuiltinRoutes } from './usage.js';
 import { appendSettingsBudgetBuiltinRoutes } from './settings-budget.js';
@@ -47,6 +48,7 @@ export function appendBuiltinHttpRoutes(routeTable: RouteDef[], ctx: BuiltinHttp
   appendExpertsBuiltinRoutes(routeTable, ctx);
   appendTerminalBuiltinRoutes(routeTable, ctx);
   appendExternalAgentsBuiltinRoutes(routeTable, ctx);
+  appendFleetBuiltinRoutes(routeTable, ctx);
   appendMemoryBuiltinRoutes(routeTable, ctx);
   appendUsageBuiltinRoutes(routeTable, ctx);
   appendSettingsBudgetBuiltinRoutes(routeTable, ctx);
