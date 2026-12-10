@@ -1,6 +1,6 @@
 {
   "name": "@delta/desktop",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "delta-agent 桌面壳（Electron，方案 B：main 进程进程内托管 @delta/core serve 运行时）",
   "type": "module",
