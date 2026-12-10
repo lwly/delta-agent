@@ -46,7 +46,7 @@
 
 ## 7. ExternalAgent（外部 Agent，第 4 引擎）
 
-- **是什么**：以 `cli:*` / `acp:*` 标识注册的外部 CLI/ACP agent（claude-code、codex 等），作为 hub 四路分派中 `external` 一路的执行体；executor 形态即该标识。
+- **是什么**：以 `cli:*` / `acp:*` 标识注册的外部 CLI/ACP agent（claude-code、codex 等），作为 hub 四路分派中 `external` 一路的执行体；executor 形态即该标识。ACP 在 delta 内是双向协议：delta 既能作为 ACP **client** 接入外部 agent（`external/acp.ts`），也能作为 ACP **server** 被外部编排层调用（`acp-server/`，见 §17）。
 - **不是什么**：不是内置引擎（react/plan-execute/multi-agent）；不是 Expert（Prompt 层概念，见 §8）；注册条目持久于 `~/.delta/external.json`。
 - **代码位置**：已知清单 `packages/core/src/external/detect.ts:124`（`KNOWN_AGENTS`，`cli:*`）；executor 形态约束 `packages/core/src/tools/builtin/dispatch.ts:22`；执行引擎 `packages/core/src/external/`（adapter/lifecycle）。
 
@@ -118,6 +118,19 @@
 - **现行名称（按登记顺序）**：`read_file` · `write_file` · `edit_file` · `list_dir` · `glob_search` · `grep_search` · `run_command` · `run_tests` · `task_output` · `web_fetch` · `todo_write` · `ask_user` · `load_skill` · `unload_skill` · `save_memory` · `recall_memory` · `task` · `dispatch_task` · `task_status`。
 - **里程碑扩展示意（历史文档常引用的数字）**：MVP 11 → +Skills 13 → +记忆 15 → +`task` 16 → +F-54 `task_output` 17 → +F-58 `dispatch_task`/`task_status` **19**。`docs/PRD.md` §3.3 表仍描述 MVP 11 项，读总览时以本条目为准。
 - **代码位置**：常量 `packages/core/src/experts/policy.ts:14`（`BUILTIN_TOOL_COUNT`）；登记 `packages/core/src/plugins/tools.ts:30-38`；能力档 `packages/core/src/tools/permissions.ts`（`TOOL_CAPABILITY`）；专家详情分母 API `packages/core/src/server/experts-routes.ts`（`total: BUILTIN_TOOL_COUNT`）。
+
+
+## 16. Fleet（agent 总览聚合）
+
+- **是什么**：`GET /api/fleet` 返回的只读聚合快照 `{ generatedAt, windowMs, agents[] }`，按 executor 汇总内置与外部 agent 的在线态、活跃任务、近 24h 终态 / token / metered 金额；内置引擎 id 固定为 `builtin`。
+- **不是什么**：不是新的任务实体，不新增表、不落库、不写状态；也不是 delta 自己的 fleet 总览大屏 UI（F-61 r2 已砍掉，消费方是外部编排层）。
+- **代码位置**：类型与聚合 `packages/core/src/router/fleet.ts:17`（`FleetAgent`）、`packages/core/src/router/fleet.ts:58`（`buildFleetSnapshot`）；SQL `packages/core/src/router/store.ts:263`（`WorkerTaskStore.executorStats`）；路由 `packages/core/src/server/builtin-routes/fleet.ts:9`（`GET api/fleet`，`permission: read`）。
+
+## 17. ACP Server（delta 作为被编排执行后端）
+
+- **是什么**：`delta acp serve` 启动的 stdio ACP server（JSON-RPC 2.0，换行分隔 JSON），把 ACP 请求适配到 `SessionHub`，让 BotMaestro / Orchestra 等外部编排层把 delta 当执行后端调用；运行前门禁、配额与调度复用 `createServeRuntime`。
+- **不是什么**：不是 ACP client 适配器（client 侧是 `packages/core/src/external/acp.ts`）；不是独立运行时或第二套权限校验；不开放 `yolo`（双重确认无法经协议完成）。
+- **代码位置**：协议适配 `packages/core/src/acp-server/index.ts:72`（`AcpServer`）；CLI 装配 `packages/cli/src/acp-serve.ts:17`（`acpServeCommand`）；命令登记 `packages/cli/src/builtin-commands/mount.ts:683`；`ServeRuntime` 暴露同源 `hub` / `service` 的接口 `packages/core/src/server/runtime.ts:98`。
 
 ## 维护约定
 

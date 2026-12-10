@@ -100,4 +100,5 @@ pnpm smoke       # 冒烟；Web 界面改动另跑 pnpm smoke:web
 ### 行为约定
 
 - 动手前先 `ls` / `grep` 摸清既有实现与命名习惯，不臆造接口、字段、状态值、配置键；查不到就标注待确认。
+- 新增 CLI 顶层命令时，必须同时加进 `BUILTIN_CLI_TOP_LEVEL_COMMANDS`（`packages/cli/src/builtin-commands/mount.ts`）。否则会被裸任务路由（`packages/cli/src/index.ts` 的 `runCli`）改写成 `delta run "<命令>"`；`acp` 最初就是这样被吞掉的。
 - 长任务默认参数：单任务最大轮次 50（`--max-turns`），会话级 token 预算默认 200k tokens / ¥5。
