@@ -5,6 +5,7 @@
 > 上游：F-54（会话内后台任务）、F-55/F-56（外部 CLI Agent）、F-15b（Plan 任务租约表）、F-39（专家与团队）
 > 输入：用户提供的「DeepSeek 多智能体调度」分享（Router/Worker 分层、结构固化规则、watchdog、云端常驻）
 > 范围：**只解决"多个任务之间"的调度**，不改"任务内部"的 DAG 执行（那是 `multi` 模式）
+> PRD 来源：`docs/prd-f58-router-worker.md`（2026-12-11 回溯补写）；委派式 UI 增量见 `docs/prd-f58b-delegate-home-ui.md`。
 
 ---
 

@@ -57,7 +57,7 @@ delta-agent/
 
 ## 环境要求
 
-- Node.js >= 20
+- Node.js >= 20.3
 - pnpm 9.15.9（`packageManager` 字段已锁定，可用 corepack 启用）
 
 ## 快速开始

@@ -98,7 +98,7 @@
   - 引擎 `packages/core/src/plugins/host.ts`（`registerEngine` / `resolveEngine`）；登记 `plugins/engines-register.ts`，内置包 `packages/plugins/builtin-engines`（P2）；hub 经 `plugins/contract` 分派
   - 服务 `packages/core/src/plugins/services.ts`（`createServiceHost`）；内置 `plugins/builtin-services/`（P3），包 `packages/plugins/builtin-services`
   - HTTP 路由 `packages/core/src/server/routes.ts`（`RouteDef` / `matchRoute` / `assertRouteDecls`）；内置表 `server/builtin-routes/`（P4：cron、worker-tasks、sessions、system），包 `packages/plugins/builtin-routes`；装配 `server/http.ts`（`createWebServer`）；静态托管 `server/static-host.ts`
-  - CLI 命令 `packages/cli/src/commands.ts`（`registerCommand`）；内置树 `cli/builtin-commands/mount.ts`（P4），包 `packages/plugins/builtin-commands`
+  - CLI 命令 `packages/cli/src/commands.ts`（`registerCommand`）；内置树 `cli/builtin-commands/mount.ts`（P4），包 `packages/plugins/builtin-commands`（**CLI 层例外**：该包转出 `@delta/cli` 产物，仅供产物链登记；`host` 不依赖它，避免 host→cli 环）
   - 工具 `packages/core/src/plugins/tools.ts:20`（`registerTool`）
   - 服务 `packages/core/src/plugins/services.ts:17`（`createServiceHost`）
   - 路由 `packages/core/src/server/routes.ts:107`（`appendRoutes`）；缺 `auth` 仍由同文件 `assertRouteDecls` 在构造期抛错

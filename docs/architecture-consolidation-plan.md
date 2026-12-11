@@ -275,6 +275,8 @@ graph TD
 - **T4b** `hub.send` 接入（chat / worker / router 三条路径）
 - **T4c** headless + cron spawn + dispatcher 接入（跨进程侧）
 
+> 2026-12-11 回写：TUI 交互与 `delta evals` 不在原「4 类 origin」验收清单内，曾形成口径缺口；现二者经 `packages/cli/src/run-gate.ts` 以 `chat` origin 统一接入 `authorizeRun`，权限档与 yolo 双重确认不再由入口自行复制判定。
+
 **完成判据（验收点）:**
 1. 4 类 origin（`chat`、`worker`、`cron`、`external`）各 1 个用例：门禁返回 `ok:false` 时 **LLM 调用数为 0、spawn 进程数为 0、不写任何 message**（用 fake provider / fake executor 计数断言）。
 2. 权限一致性：同一 `plan` 档会话分别从 Web 与 cron 两条路径触发，两者的工具能力判定结果一致；`yolo` 仍要求双 flag 且由 gateway 单点产出。
