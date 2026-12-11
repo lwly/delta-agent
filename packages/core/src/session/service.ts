@@ -6,11 +6,13 @@ import { FILES, userConfigDir } from '../paths.js';
 import type { ChatMessage, LLMProvider } from '@delta/shared';
 import { SessionStore, type ProjectRow, type SessionKind, type SessionRow, type TrashItem } from './store.js';
 import { TaskStore } from './tasks.js';
+import { PlanRunStore } from './plan-runs.js';
 import { MemoryStore } from './memory.js';
 import { FileChangeStore } from './changes.js';
 import { SearchStore, type SearchOptions, type SearchHit } from './search.js';
 import { UsageStore } from './usage.js';
 import { WorkerTaskStore, InboxStore } from '../router/store.js';
+import type { WorkerExecutionMode } from '../router/types.js';
 import { resolveEmbedding } from '../llm/embeddings.js';
 
 /**
@@ -40,6 +42,8 @@ export class SessionService {
   readonly store: SessionStore;
   /** M5: 任务持久化（同库 tasks 表：租约心跳 + 崩溃恢复） */
   readonly tasks: TaskStore;
+  /** 长任务恢复：Plan 级运行上下文（同库 plan_runs 表） */
+  readonly planRuns: PlanRunStore;
   /** 记忆里程碑：L2 动态记忆（同库 memories 表：写入管线 + 评分召回） */
   readonly memory: MemoryStore;
   /** F-24 文件变更管理（同库 file_changes 表：写快照 + diff 汇总 + 回滚） */
@@ -58,6 +62,7 @@ export class SessionService {
   constructor(dbPath: string = defaultDbPath(), opts?: { embedderFactory?: () => ReturnType<typeof resolveEmbedding> }) {
     this.store = new SessionStore(dbPath);
     this.tasks = new TaskStore(this.store.db);
+    this.planRuns = new PlanRunStore(this.store.db);
     this.memory = new MemoryStore(this.store.db);
     this.changes = new FileChangeStore(this.store.db);
     this.search = new SearchStore(this.store.db, opts?.embedderFactory ?? resolveEmbedding);
@@ -72,6 +77,12 @@ export class SessionService {
    */
   recoverTasks(sessionId?: string): number {
     return this.tasks.recoverOrphans(sessionId);
+  }
+
+  /** 会话/项目删除时统一终结 Plan 节点与 Plan 级 active run，避免恢复已删除上下文。 */
+  private cancelPlanArtifacts(sessionId: string, reason = 'session removed'): void {
+    this.tasks.cancelSession(sessionId);
+    this.planRuns.cancelActive(sessionId, reason);
   }
 
   close(): void {
@@ -94,10 +105,10 @@ export class SessionService {
   }
 
   /** 中止运行中的会话主循环（删除前调用；等待由调用方完成工具退出）。 */
-  abortRun(sessionId: string): boolean {
+  abortRun(sessionId: string, reason?: unknown): boolean {
     const c = this.activeRuns.get(sessionId);
     if (!c) return false;
-    c.abort();
+    c.abort(reason);
     this.activeRuns.delete(sessionId);
     return true;
   }
@@ -105,11 +116,11 @@ export class SessionService {
   /**
    * 暂停执行中的会话（PASI-9）：中止当前主循环并把状态落库为 `paused`。
    * 返回 false 表示会话未在执行（无可暂停的运行）。
-   * 恢复语义：引擎无断点续跑能力，暂停即结束本轮；下次 send 由 hub 清除
-   * paused 标记后正常继续（历史消息保留，用户可追问续做）。
+   * 恢复语义：暂停即结束本轮；Plan/Multi-Agent 会通过 AbortSignal.reason='pause'
+   * 保留 active plan_runs，下次 send「继续」可断点续跑；ReAct 仍只保留历史消息。
    */
   pauseRun(sessionId: string): boolean {
-    if (!this.abortRun(sessionId)) return false;
+    if (!this.abortRun(sessionId, 'pause')) return false;
     this.store.touchSession(sessionId, { status: 'paused' });
     return true;
   }
@@ -163,17 +174,18 @@ export class SessionService {
    */
   createWorkerSession(
     projectId: string,
-    opts: { title: string; model: string; taskId: string },
+    opts: { title: string; model: string; taskId: string; mode?: WorkerExecutionMode },
   ): SessionRow {
     const s = this.store.createSession({
       id: randomUUID(),
       projectId,
       title: opts.title,
       model: opts.model,
+      mode: opts.mode ?? 'react',
     });
     this.store.setSessionKind(s.id, 'worker');
     this.store.setSessionTask(s.id, opts.taskId);
-    return s;
+    return this.store.getSession(s.id)!;
   }
 
   getSession(id: string): SessionRow | undefined {
@@ -401,7 +413,7 @@ export class SessionService {
   removeSession(id: string, opts?: { hard?: boolean }): void {
     if (this.isRunning(id)) throw new Error('会话执行中，请先暂停或停止后再删除');
     this.abortRun(id);
-    this.tasks.cancelSession(id); // M5: 级联取消排队/运行中任务（§6 中断传播）
+    this.cancelPlanArtifacts(id); // M5: 级联取消排队/运行中任务（§6 中断传播）
     if (opts?.hard) this.store.hardDeleteSession(id);
     else this.store.softDeleteSession(id);
   }
@@ -414,7 +426,7 @@ export class SessionService {
     if (!project) throw new Error('project not found');
     if (confirmName !== project.name) throw new Error('confirmName does not match project name');
     this.abortAllProjectRuns(id);
-    for (const s of this.store.listSessions(id)) this.tasks.cancelSession(s.id); // M5 级联取消
+    for (const s of this.store.listSessions(id)) this.cancelPlanArtifacts(s.id); // M5 级联取消
     if (opts?.hard) this.store.hardDeleteProject(id);
     else this.store.softDeleteProject(id);
   }
@@ -438,11 +450,11 @@ export class SessionService {
   purgeTrash(kind: 'project' | 'session', id: string): void {
     if (kind === 'project') {
       this.abortAllProjectRuns(id);
-      for (const s of this.store.listSessions(id)) this.tasks.cancelSession(s.id);
+      for (const s of this.store.listSessions(id)) this.cancelPlanArtifacts(s.id);
       this.store.hardDeleteProject(id);
     } else {
       this.abortRun(id);
-      this.tasks.cancelSession(id);
+      this.cancelPlanArtifacts(id);
       this.store.hardDeleteSession(id);
     }
   }

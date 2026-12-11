@@ -48,6 +48,8 @@ export interface EvalCase {
   title: string;
   /** 发给 agent 的任务原文 */
   task: string;
+  /** 本用例使用的内置执行模式；缺省 react。 */
+  mode?: 'react' | 'plan-execute' | 'multi-agent';
   tags?: string[];
   checks: EvalCheck[];
 }
@@ -101,5 +103,5 @@ export interface SuiteRun {
   summary: SuiteSummary;
 }
 
-/** 单用例执行器：给定任务原文，产出 headless 结果（CLI 侧接线，测试可伪造）。 */
-export type CaseRunner = (task: string) => Promise<HeadlessOutcome>;
+/** 单用例执行器：给定任务原文与用例定义，产出 headless 结果（CLI 侧接线，测试可伪造）。 */
+export type CaseRunner = (task: string, evalCase: EvalCase) => Promise<HeadlessOutcome>;

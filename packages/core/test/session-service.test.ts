@@ -14,6 +14,23 @@ beforeEach(() => {
   svc = new SessionService(dbFile);
 });
 
+describe('运行控制', () => {
+  it('pauseRun 通过 AbortSignal.reason=pause 标记可恢复暂停，普通 abort 不带该标记', () => {
+    const p = svc.ensureProject('/tmp/proj-runctl');
+    const s = svc.createSession(p.id, { title: 'runctl' });
+    const paused = new AbortController();
+    svc.registerRun(s.id, paused);
+    expect(svc.pauseRun(s.id)).toBe(true);
+    expect(paused.signal.reason).toBe('pause');
+    expect(svc.getSession(s.id)!.status).toBe('paused');
+
+    const stopped = new AbortController();
+    svc.registerRun(s.id, stopped);
+    expect(svc.abortRun(s.id)).toBe(true);
+    expect(stopped.signal.reason).not.toBe('pause');
+  });
+});
+
 describe('项目列表', () => {
   it('listProjects 返回存活项目 + 存活会话计数', () => {
     const a = svc.ensureProject('/tmp/proj-a');
@@ -37,6 +54,15 @@ describe('项目列表', () => {
 });
 
 describe('架构收口 T2：kind 过滤 + chatOnly 计数（D2/B2 裁决）', () => {
+  it('createWorkerSession 支持显式执行模式，缺省仍为 react', () => {
+    const p = svc.ensureProject('/tmp/proj-worker-mode');
+    const fallback = svc.createWorkerSession(p.id, { title: '默认', model: 'm', taskId: 'wt-default' });
+    const multi = svc.createWorkerSession(p.id, { title: '长任务', model: 'm', taskId: 'wt-multi', mode: 'multi-agent' });
+    expect(fallback.mode).toBe('react');
+    expect(multi.mode).toBe('multi-agent');
+    expect(multi.kind).toBe('worker');
+  });
+
   function seedKinds(): { projectId: string } {
     const p = svc.ensureProject('/tmp/proj-kind');
     svc.createSession(p.id, { title: 'chat-1' });

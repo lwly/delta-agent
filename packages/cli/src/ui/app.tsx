@@ -288,7 +288,7 @@ export function App(props: AppOptions) {
 
   // ── engine run ──────────────────────────────────────────────────────────
   const run = useCallback(
-    async (userInput: string) => {
+    async (userInput: string, runOpts?: { resumePlan?: boolean }) => {
       // 架构收口 T4 残留补齐：TUI 每轮运行先过 RunGateway（拒绝时不落用户消息、
       // 不注册运行态、不触发 LLM/工具调用）。CLI 入口已把双 flag 归一到 permissionMode；
       // 此处仍透传原始 --yolo 作为确认事实，由 gateway 单点复核。
@@ -348,6 +348,9 @@ export function App(props: AppOptions) {
       // F-14 强制路由：/plan（强制规划）/ /direct（强制直达），一次性，随本次任务下发
       const runForce = forceRef.current;
       forceRef.current = undefined;
+      const planOpts: RunContext['plan'] = {};
+      if (runForce) planOpts.force = runForce;
+      if (runOpts?.resumePlan) planOpts.resume = true;
       // F-37（D2）：工作根在 run 组装期解析（本组件内切换已同步 workRootRef）
       const workRoot = workRootRef.current;
       gitRef.current!.updateRoot(workRoot); // auto commit 以当前工作根为基准（F-37-7）
@@ -423,7 +426,7 @@ export function App(props: AppOptions) {
         budgetDegrade: true,
         windowTokens: 200_000,
         // F-14 强制路由：/plan（强制规划）/ /direct（强制直达）一次性覆盖，缺省走自动检测
-        plan: runForce ? { force: runForce } : undefined,
+        plan: Object.keys(planOpts).length > 0 ? planOpts : undefined,
         tasks: props.service.tasks,
         // F-14 计划确认流：CLI 简化为批准/跳过（节点编辑引导去 Web 控制台）；multi-agent 与 plan-execute 同源支持
         planApproval:
@@ -820,6 +823,7 @@ export function App(props: AppOptions) {
               '  /plan    下一次任务强制规划（Plan/Multi-Agent 模式）',
               '  /direct  下一次任务跳过规划直接执行',
               '  /auto    恢复自动路由（简单任务检测）',
+              '  /continue 恢复本会话未完成的 Plan（长任务断点续跑）',
               '  /budget  查看 Token / 费用用量',
               '  /context 查看当前上下文占用明细（F-60：5 类拆解 + 窗口占比）',
               '  /changes 查看会话文件变更汇总（F-24）',
@@ -1058,6 +1062,20 @@ export function App(props: AppOptions) {
           })();
           return true;
         }
+        case 'continue': {
+          const engineMode = props.engineMode ?? 'react';
+          if (engineMode === 'react') {
+            addItem({ kind: 'system', text: '（当前会话为 ReAct 模式，无 Plan 可恢复）' });
+            return true;
+          }
+          const active = props.service.planRuns.active(props.session.id);
+          if (!active || active.mode !== engineMode) {
+            addItem({ kind: 'system', text: '（当前会话没有可恢复的未完成计划）' });
+            return true;
+          }
+          void run('继续', { resumePlan: true });
+          return true;
+        }
         case 'exit':
           exit();
           return true;
@@ -1065,7 +1083,7 @@ export function App(props: AppOptions) {
           return false;
       }
     },
-    [addItem, exit, usage, running, switching, doWorktree, workRootRef],
+    [addItem, exit, usage, running, switching, doWorktree, workRootRef, props, run],
   );
 
   const onSubmit = useCallback(

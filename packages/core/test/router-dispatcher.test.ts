@@ -46,9 +46,24 @@ describe('dispatch / claimSlot（queued → preflight → running）', () => {
     expect(row.attempt).toBe(1);
     expect(row.worker_session_id).toBe('ws-1');
     expect(e.workerSessions).toHaveLength(1);
-    expect(e.workerSessions[0]).toMatchObject({ taskId: t.id, model: 'glm-5.3' });
+    expect(e.workerSessions[0]).toMatchObject({ taskId: t.id, model: 'glm-5.3', mode: 'react' });
     expect(e.hub.sendCount('ws-1')).toBe(1);
     expect(e.hub.sends[0]!.input).toContain('做登录页');
+  });
+
+  it('queued 延迟派发仍保留 mode：内置 Worker 以 multi-agent 会话启动', async () => {
+    const e = await env({ maxConcurrentWorkers: 1, preflight: preflightPass });
+    const a = e.dispatch({ title: '占位任务' });
+    const b = e.dispatch({ title: '长任务', mode: 'multi-agent' });
+    await e.dispatcher.claimSlot();
+    expect(e.dispatcher.workerTasks.get(a.id).status).toBe('running');
+    expect(e.dispatcher.workerTasks.get(b.id).status).toBe('queued');
+    expect(e.dispatcher.workerTasks.get(b.id).mode).toBe('multi-agent');
+
+    e.dispatcher.onRunFinished('ws-1', e.outcome());
+    await new Promise((r) => setTimeout(r, 0));
+    expect(e.dispatcher.workerTasks.get(b.id).status).toBe('running');
+    expect(e.workerSessions[1]).toMatchObject({ taskId: b.id, mode: 'multi-agent' });
   });
 
   it('内置 Worker model 推导链（§7.5）：Router model → defaultModel → defaultModelFor 兜底', async () => {

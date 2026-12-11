@@ -727,9 +727,10 @@ program
   delta evals baseline --save [options]           保存当前结果为回归基线（.delta/evals/baseline.json）
   delta evals baseline --check [options]          重跑并对比基线，回归即退出码 1
 
-自定义套件：.delta/evals/suite.json（{"name","cases":[{id,title,task,checks}]}），--suite 指定任意路径。`,
+内置套件：builtin-core（默认）、builtin-long-horizon（长任务/多 Agent 最小基线）。
+自定义套件：.delta/evals/suite.json（{"name","cases":[{id,title,task,mode,checks}]}），--suite 指定任意路径。`,
   )
-  .option('--suite <path>', '基准集 JSON 路径（缺省用内置 builtin-core）')
+  .option('--suite <path>', '基准集 JSON 路径或内置名（builtin-core / builtin-long-horizon，缺省 builtin-core）')
   .option('--provider <ids>', 'Provider（逗号分隔可多个，横评对比；缺省自动探测）')
   .option('-m, --model <model>', '指定模型名')
   .option('--tag <tag>', '只跑指定标签的用例')
@@ -933,6 +934,7 @@ program
   .option('--max-turns <n>', '单任务最大轮次', '50')
   .option('--max-cost <usd>', '本次任务费用预算（USD，默认 0.7）')
   .option('--mode <mode>', '执行模式：react | plan | multi（默认 react）')
+  .option('--continue-plan', '恢复当前会话未完成的 Plan（需配合 -r；plan/multi 模式）', false)
   .option('--image <path>', 'F-25 多模态：附加图片（可重复，最多 5 张；png/jpeg/gif/webp，单张 ≤4MB）', collectImages)
   .option('--db <path>', 'SQLite 数据库路径（默认 ~/.delta/agent.db）')
   .action(async (task: string[] | undefined, opts: RunOptions) => {

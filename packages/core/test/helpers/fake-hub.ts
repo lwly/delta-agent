@@ -17,7 +17,7 @@ import {
   type PreflightFn,
   type RunFinishedOutcome,
 } from '../../src/router/dispatcher.js';
-import type { PreflightResult } from '../../src/router/types.js';
+import type { PreflightResult, WorkerExecutionMode } from '../../src/router/types.js';
 
 export interface FakeSendRecord {
   sessionId: string;
@@ -71,6 +71,7 @@ export interface WorkerSessionRecord {
   taskId: string;
   title: string;
   model: string;
+  mode?: WorkerExecutionMode;
 }
 
 export interface DispatcherEnv {
@@ -82,7 +83,7 @@ export interface DispatcherEnv {
   /** fake createWorkerSession 的落点（断言「不建会话」与 model 推导） */
   workerSessions: WorkerSessionRecord[];
   /** 派单便捷方法（默认内部引擎） */
-  dispatch(overrides?: Partial<{ title: string; goal: string; priority: number; executor: string | null; permissionMode: 'plan' | 'default' | 'yolo'; dependsOn: string[]; roleLabel: string | null }>): ReturnType<Dispatcher['dispatch']>;
+  dispatch(overrides?: Partial<{ title: string; goal: string; priority: number; executor: string | null; permissionMode: 'plan' | 'default' | 'yolo'; mode: WorkerExecutionMode; dependsOn: string[]; roleLabel: string | null }>): ReturnType<Dispatcher['dispatch']>;
   /** onRunFinished 便捷出参 */
   outcome(overrides?: Partial<RunFinishedOutcome>): RunFinishedOutcome;
   dispose(): Promise<void>;
@@ -147,6 +148,7 @@ export async function createDispatcherEnv(opts: CreateDispatcherEnvOpts = {}): P
         priority: overrides.priority,
         executor: overrides.executor ?? null,
         permission_mode: overrides.permissionMode,
+        mode: overrides.mode,
         depends_on: overrides.dependsOn,
         role_label: overrides.roleLabel,
       });

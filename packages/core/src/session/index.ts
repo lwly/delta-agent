@@ -60,6 +60,11 @@ export {
   type TaskCheckpoint,
 } from './tasks.js';
 export {
+  PlanRunStore,
+  type PlanRunRow,
+  type PlanRunStatus,
+} from './plan-runs.js';
+export {
   FileChangeStore,
   readSnapshot,
   countLineDelta,

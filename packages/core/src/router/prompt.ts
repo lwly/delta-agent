@@ -27,6 +27,8 @@ export function buildDispatchToolPrompt(): string {
     '  缺省 = 内置引擎。派单后不可变——改执行后端等于新建任务。',
     '- permission_mode（可选）：plan / default / yolo。外部 Worker 若请求只读（plan），',
     '  目标 agent 必须支持只读档，否则任务会停在待裁决。',
+    '- mode（可选）：内置 Worker 的执行模式。react = 小任务单代理；plan-execute = 明确多步骤任务；',
+    '  multi-agent = 大型长任务，先拆 DAG 再并行执行并审查。仅内置引擎可用，缺省 react。',
     '- priority（可选）：数字越大越先派发，缺省 1。',
     '- depends_on（可选）：依赖的任务 id 数组。存在未完成依赖时不派发；依赖失败则本任务取消。',
     '',

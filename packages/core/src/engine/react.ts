@@ -87,6 +87,8 @@ export interface PlanOptions {
   maxReviewRetries?: number;
   /** 用户强制：plan=强制规划，direct=强制直达（/plan /direct） */
   force?: 'plan' | 'direct';
+  /** 显式恢复当前会话未完成的 Plan（长任务断点续跑；无 active run 时不新规划） */
+  resume?: boolean;
 }
 
 const COMPACT_SUMMARY_PROMPT = `你是对话压缩器。请把给定的历史对话与既有摘要合并为一份结构化滚动摘要，包含以下小节（无则省略）：

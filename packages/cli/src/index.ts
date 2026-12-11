@@ -266,7 +266,7 @@ async function start(opts: CliOpts): Promise<void> {
     rebuildPrompt: promptAssembly.rebuild,
     debugPrompt: Boolean(opts.debugPrompt),
     maxTurns: Number(opts.maxTurns) || 50,
-    engineMode: normalizeMode(opts.mode),
+    engineMode: normalizeMode(opts.mode ?? session.mode),
   });
 
   const { waitUntilExit } = render(app, { exitOnCtrlC: true });

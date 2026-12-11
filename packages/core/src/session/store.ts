@@ -375,6 +375,7 @@ export class SessionStore {
       this.db.prepare('DELETE FROM compactions WHERE session_id = ?').run(id);
       this.db.prepare('DELETE FROM usage WHERE session_id = ?').run(id);
       this.db.prepare('DELETE FROM tasks WHERE session_id = ?').run(id);
+      this.db.prepare('DELETE FROM plan_runs WHERE session_id = ?').run(id);
       this.db.prepare("DELETE FROM memories WHERE scope = ?").run(`session:${id}`);
       this.db.prepare('DELETE FROM sessions WHERE id = ?').run(id);
     });
@@ -392,6 +393,7 @@ export class SessionStore {
         this.db.prepare('DELETE FROM compactions WHERE session_id = ?').run(sid);
         this.db.prepare('DELETE FROM usage WHERE session_id = ?').run(sid);
         this.db.prepare('DELETE FROM tasks WHERE session_id = ?').run(sid);
+        this.db.prepare('DELETE FROM plan_runs WHERE session_id = ?').run(sid);
       }
       this.db.prepare('DELETE FROM message_embeddings WHERE message_id NOT IN (SELECT id FROM messages)').run();
       this.db.prepare("DELETE FROM memories WHERE scope = ?").run(`project:${id}`);

@@ -22,6 +22,10 @@ export interface TaskArtifact {
   ref: string;
 }
 
+/** 内置 Worker 的执行模式（外部 executor 自行执行，mode 不适用）。 */
+export const WORKER_EXECUTION_MODES = ['react', 'plan-execute', 'multi-agent'] as const;
+export type WorkerExecutionMode = (typeof WORKER_EXECUTION_MODES)[number];
+
 /** dispatch_task 入参与手工建任务的共同 body（设计稿 §7.5）。 */
 export interface DispatchRequest {
   title: string;
@@ -34,6 +38,8 @@ export interface DispatchRequest {
   /** NULL = 内置引擎；'cli:*' / 'acp:*' = 外部 agent。派单后不可变（§7.5 硬约束 2） */
   executor?: string | null;
   permission_mode?: 'plan' | 'default' | 'yolo';
+  /** 内置 Worker 的执行模式；缺省 react。外部 executor 不支持该字段。 */
+  mode?: WorkerExecutionMode;
   priority?: number;
   /** 依赖任务 id：存在未终态项时不派发（§7.4） */
   depends_on?: string[];
@@ -48,7 +54,7 @@ export interface PreflightResult {
   message?: string;
 }
 
-/** worker_tasks 行（与 v7 DDL 一一对应）。 */
+/** worker_tasks 行（与最新 DDL 一一对应）。 */
 export interface WorkerTaskRow {
   id: string;
   project_id: string;
@@ -59,6 +65,8 @@ export interface WorkerTaskRow {
   role_label: string | null;
   executor: string | null;
   permission_mode: string;
+  /** 创建内置 Worker 会话时使用的执行模式（v8 起持久化，默认 react）。 */
+  mode: WorkerExecutionMode;
   status: WorkerTaskStatus;
   priority: number;
   /** JSON 数组：task id */
@@ -88,6 +96,7 @@ export interface WorkerTaskView {
   role_label: string | null;
   executor: string | null;
   permission_mode: string;
+  mode: WorkerExecutionMode;
   status: WorkerTaskStatus;
   priority: number;
   depends_on: string[];

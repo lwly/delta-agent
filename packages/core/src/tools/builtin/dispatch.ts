@@ -13,7 +13,7 @@ import { fail, ok, type AgentTool, type ToolContext } from '../types.js';
 import type { ToolResult } from '@delta/shared';
 import { buildDispatchToolPrompt } from '../../router/prompt.js';
 import { toWorkerTaskView } from '../../router/store.js';
-import type { DispatchRequest } from '../../router/types.js';
+import { WORKER_EXECUTION_MODES, type DispatchRequest, type WorkerExecutionMode } from '../../router/types.js';
 
 /** task_status 列表默认条数（台账口径的轻量视图，避免一次拖全量） */
 const TASK_LIST_LIMIT = 20;
@@ -68,6 +68,21 @@ export function parseDispatchArgs(body: Record<string, unknown>): ParseDispatchR
     };
   }
 
+  let executionMode: WorkerExecutionMode | undefined;
+  if (body.mode !== undefined && body.mode !== null) {
+    const mode = String(body.mode);
+    if (!(WORKER_EXECUTION_MODES as readonly string[]).includes(mode)) {
+      return { ok: false, error: `mode 必须是 react / plan-execute / multi-agent：${mode}` };
+    }
+    executionMode = mode as WorkerExecutionMode;
+  }
+  if (executor && executionMode !== undefined) {
+    return {
+      ok: false,
+      error: `mode 仅内置 Worker 支持；外部 executor（${executor}）的执行模式由外部 agent 自行决定`,
+    };
+  }
+
   let priority: number | undefined;
   if (body.priority !== undefined && body.priority !== null) {
     const n = Number(body.priority);
@@ -92,6 +107,7 @@ export function parseDispatchArgs(body: Record<string, unknown>): ParseDispatchR
       ...(body.role_label !== undefined && body.role_label !== null ? { role_label: String(body.role_label) } : {}),
       ...(executor ? { executor } : {}),
       ...(permissionMode ? { permission_mode: permissionMode } : {}),
+      ...(executionMode ? { mode: executionMode } : {}),
       ...(priority !== undefined ? { priority } : {}),
       ...(dependsOn ? { depends_on: dependsOn } : {}),
     },
@@ -109,6 +125,7 @@ export const dispatchTaskTool: AgentTool = {
       acceptance: { type: 'string', description: '怎么算完（可空 = 由 title/goal 写清完成判据）' },
       executor: { type: 'string', description: "执行后端：'cli:*' / 'acp:*' = 外部 agent；缺省 = 内置引擎。派单后不可变" },
       permission_mode: { type: 'string', enum: ['plan', 'default', 'yolo'], description: '权限档位；executor 为外部时必填' },
+      mode: { type: 'string', enum: [...WORKER_EXECUTION_MODES], description: '内置 Worker 的执行模式；缺省 react，外部 executor 不支持' },
       priority: { type: 'number', description: '数字越大越先派发，缺省 1' },
       depends_on: { type: 'array', items: { type: 'string' }, description: '依赖的任务 id 数组；存在未完成依赖时不派发' },
       role_label: { type: 'string', description: '仅任务台展示标签（如「前端」「调研」），不影响行为' },

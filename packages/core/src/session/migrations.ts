@@ -240,6 +240,34 @@ CREATE TABLE IF NOT EXISTS task_inbox (
 CREATE INDEX IF NOT EXISTS idx_inbox_router ON task_inbox(router_session_id, delivered_at);
 `;
 
+/** v8：F-58 增强——worker_tasks 持久化内置 Worker 执行模式。
+ * 排队任务可能跨 tick / 进程重启后才被认领，mode 必须随行保存，不能只在派单内存参数里。 */
+const MIGRATION_V8_F58_WORKER_MODE = `
+ALTER TABLE worker_tasks ADD COLUMN mode TEXT NOT NULL DEFAULT 'react';
+`;
+
+/** v9：长任务恢复——plan_runs 持久化 Plan 级运行上下文。
+ * tasks 表只保存节点状态；本表保存原始输入、Plan 快照、审查轮次与运行状态，
+ * 使进程重启后能在不重规划的前提下恢复 DAG 执行 / 审查 / 汇总阶段。 */
+const MIGRATION_V9_PLAN_RUNS = `
+CREATE TABLE IF NOT EXISTS plan_runs (
+  id           TEXT PRIMARY KEY,
+  session_id   TEXT NOT NULL,
+  mode         TEXT NOT NULL,
+  input        TEXT NOT NULL,
+  goal         TEXT NOT NULL,
+  status       TEXT NOT NULL DEFAULT 'active',
+  plan_json    TEXT NOT NULL,
+  round        INTEGER NOT NULL DEFAULT 0,
+  revision     INTEGER NOT NULL DEFAULT 1,
+  last_error   TEXT,
+  created_at   INTEGER NOT NULL,
+  updated_at   INTEGER NOT NULL,
+  finished_at  INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_plan_runs_session ON plan_runs(session_id, status, updated_at);
+`;
+
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: 'baseline-core-tables', sql: MIGRATION_V1_BASELINE },
   { version: 2, name: 'f17-search-indexes', sql: MIGRATION_V2_F17_SEARCH },
@@ -277,6 +305,14 @@ export const MIGRATIONS: Migration[] = [
     // 但跳过分支不执行主 SQL，故 sessions 复合索引在此补建——对齐 v5 写法）
     repairSql: 'CREATE INDEX IF NOT EXISTS idx_sessions_project_kind ON sessions(project_id, kind);',
   },
+  {
+    version: 8,
+    name: 'f58-worker-execution-mode',
+    sql: MIGRATION_V8_F58_WORKER_MODE,
+    // 列已存在 = 「user_version 被外部工具改小」后重放。跳过 ALTER，但仍推进版本号
+    skipIf: (db) => hasColumn(db, 'worker_tasks', 'mode'),
+  },
+  { version: 9, name: 'plan-runs-resumability', sql: MIGRATION_V9_PLAN_RUNS },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;
