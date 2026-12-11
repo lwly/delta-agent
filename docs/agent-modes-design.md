@@ -164,10 +164,39 @@ CREATE TABLE tasks (
 | 租约 | worker 领取任务即获 60s 租约，续期至任务完成；防多 worker 重复执行 |
 | 心跳 | 运行中每 15s 更新 heartbeat_at；租约到期未续 = worker 已死 |
 | 崩溃恢复 | CLI/Web 启动时扫描：`running` 且租约过期 → 视为孤儿，回 `queued` 重新排队（retries+1） |
-| 幂等 | 子任务执行前写 checkpoint（已完成的文件变更清单），重试时可先回滚或跳过已完成步骤 |
-| 中断传播 | 会话删除/用户停止 → running 任务标 canceled，AbortSignal 传播至子进程 |
+| Plan 级恢复 | `plan_runs` 保存原始输入、Plan 快照、审查轮次与运行状态；重启后通过显式续跑恢复 DAG，不重新规划 |
+| 幂等 | 子任务执行前写 checkpoint（已完成的文件变更清单），重试/续跑时跳过或避免重复已完成步骤 |
+| 中断传播 | AbortSignal 传播至子进程；会话删除级联为 `canceled`，用户停止会终结 active run 且未完成节点保持终态；Web「暂停」以 `AbortSignal.reason='pause'` 区分停止，Plan 节点回 `queued` 并保留 active run |
 
-> 口诀：**状态落库 + 租约心跳，让任务崩溃后可恢复。**
+`tasks` 只描述节点状态，不能单独恢复「正处在执行 / 审查 / 汇总哪一步」。因此长任务恢复采用双层持久化：
+
+```sql
+CREATE TABLE plan_runs (
+  id TEXT PRIMARY KEY,
+  session_id TEXT NOT NULL,
+  mode TEXT NOT NULL,              -- plan-execute / multi-agent
+  input TEXT NOT NULL,             -- 原始任务输入
+  goal TEXT NOT NULL,
+  status TEXT NOT NULL,            -- active/completed/failed/canceled
+  plan_json TEXT NOT NULL,         -- Plan 快照（结构字段）
+  round INTEGER NOT NULL,          -- multi-agent 审查轮次
+  revision INTEGER NOT NULL,
+  last_error TEXT,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  finished_at INTEGER
+);
+```
+
+恢复口径：
+
+- 显式入口优先：TUI `/continue`、headless `--continue-plan`，或 Web/会话内发送「继续」。
+- `tasks` 是节点权威状态，`plan_runs.plan_json` 是 Plan 结构快照；恢复时二者水合。
+- `completed` 节点不重跑；`queued` / 已回收的过期 `running` 继续调度；终态 `failed/skipped` 由汇总或 Reviewer 决定。
+- 新 Plan 开始会原子终结同会话旧 active run，避免 `tasks.id = sessionId:nodeId` 造成旧 DAG 与新 DAG 互相覆盖。
+- Router–Worker 的 `worker_tasks` 仍按 F-58 语义收敛；本机制恢复的是 Worker/普通会话内部的 Plan，不改变 dispatcher 重启后不自动续跑的口径。
+
+> 口诀：**tasks 恢复节点，plan_runs 恢复计划；checkpoint 降低续跑时的重复副作用。**
 
 ## 7. Skill 分层体系（升级设计，取代 technical-design §7 原方案）
 
@@ -237,6 +266,7 @@ skill-name/
   - §3：engine/plan.ts（拓扑分层/校验/skipDownstream）+ planner.ts（启发式检测 + LLM DAG 修复重试）+ plan-execute.ts（简单直达/复杂规划，事件泵实时推送）
   - §4/§5：worker-pool.ts（TaskQueue 竞争领取/unshift 优先重试/critical 终止）+ roles.ts（角色=提示词模板+工具白名单，RestrictedRegistry 越权拒绝）+ reviewer.ts/orchestrator.ts（主观+客观合并裁决，requeueFailed 带反馈重排，重试上限 2）
   - §6：session/tasks.ts（tasks 表 + 60s 租约 + 15s 心跳 + recoverOrphans + checkpoint 字段 + 会话删除级联 canceled），CLI/Web 启动扫描恢复
+  - 长任务续跑增强：session/plan-runs.ts（plan_runs 表）+ engine/plan-resume.ts，支持显式断点续跑、暂停恢复与审查轮次恢复
   - §9 跨平台：engine/shell.ts ShellAdapter（win PowerShell→cmd 降级、darwin zsh）+ `.github/workflows/ci.yml` 双平台 matrix；模式提示词段（prompt-design §5）由 hub/CLI 最后追加
 
 ### 9.1 2026-10-23 增量（F-14/F-15 补齐）
