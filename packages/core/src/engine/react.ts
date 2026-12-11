@@ -131,8 +131,9 @@ export async function* runReAct(
    */
   const wrapUp = async function* (noteText: string, turnNo: number): AsyncGenerator<AgentEvent> {
     if (ctx.signal.aborted) return;
-    const note: ChatMessage = { role: 'user', content: noteText };
-    push(messages, note);
+    // P1-1：收尾注记必须经 pushUserNote 并入上一条 user/tool——直接新建 user 会与
+    // tool 结果相邻，Anthropic convertMessages 产出连续 user → 400 roles must alternate
+    pushUserNote(messages, noteText);
     const usage: Usage = { inputTokens: 0, outputTokens: 0, costUsd: 0 };
     try {
       for await (const ev of ctx.provider.chat({
@@ -190,12 +191,11 @@ export async function* runReAct(
       if (guard.exceeded && !degraded) {
         degraded = true;
         yield { type: 'budget_degraded', summary: ctx.budget.summarize('degraded') };
-        const note: ChatMessage = {
-          role: 'user',
-          content:
-            '（系统提示：预算已耗尽，已降级续跑——子代理已停用、单轮输出上限降低。请尽快收敛任务并输出结论，不要再派生子代理或做大规模检索。）',
-        };
-        push(messages, note);
+        // P1-1：降级注记紧跟 tool/user 消息（降级发生在工具轮之后），并入而非新建 user
+        pushUserNote(
+          messages,
+          '（系统提示：预算已耗尽，已降级续跑——子代理已停用、单轮输出上限降低。请尽快收敛任务并输出结论，不要再派生子代理或做大规模检索。）',
+        );
       }
 
       // ── auto compaction (80% trigger / 55% target) ──
@@ -322,12 +322,11 @@ export async function* runReAct(
           const n = (toolFailures.get(call.name) ?? 0) + 1;
           toolFailures.set(call.name, n);
           if (n >= 3) {
-            const note: ChatMessage = {
-              role: 'user',
-              content: `（系统提示：工具 ${call.name} 已连续失败 ${n} 次，本轮请换一种思路，不要立即重复同一调用）`,
-            };
-            note.tokens = ctx.provider.estimateTokens([note]);
-            push(messages, note);
+            // P1-1：连续失败注记紧跟 tool 结果，并入而非新建 user（避免相邻 user 400）
+            pushUserNote(
+              messages,
+              `（系统提示：工具 ${call.name} 已连续失败 ${n} 次，本轮请换一种思路，不要立即重复同一调用）`,
+            );
             toolFailures.set(call.name, 0);
           }
         } else {
@@ -362,17 +361,37 @@ export async function* runReAct(
 
 /** push with token estimate attached */
 function push(messages: ChatMessage[], m: ChatMessage): void {
-  if (m.tokens === undefined) {
-    let tokens = 4 + estimateTokensText(m.content);
-    // F-25：图片附件按封顶面积口径计入估算（与 tokens.ts 同规则）
-    for (const img of m.images ?? []) {
-      tokens += Math.min(1600, Math.max(1, Math.ceil(Math.floor(img.base64.length * 0.75) / 750)));
-    }
-    m.tokens = tokens;
-  }
+  if (m.tokens === undefined) m.tokens = estimateMessageTokens(m);
   messages.push(m);
 }
 
+/** 单条消息 token 粗估（4/条开销 + CJK 文本口径 + F-25 图片封顶面积口径，与 tokens.ts 同规则） */
+function estimateMessageTokens(m: ChatMessage): number {
+  let tokens = 4 + estimateTokensText(m.content);
+  // F-25：图片附件按封顶面积口径计入估算（与 tokens.ts 同规则）
+  for (const img of m.images ?? []) {
+    tokens += Math.min(1600, Math.max(1, Math.ceil(Math.floor(img.base64.length * 0.75) / 750)));
+  }
+  return tokens;
+}
+
+/**
+ * 注入 user 提示前保证角色交替：上一条是 user/tool 时并入其 content（\n\n 拼接并重估 tokens）。
+ * 否则 Anthropic 会因相邻 user 400（roles must alternate），OpenAI 兼容网关会因 tool 响应
+ * 被 user 注记打断而丢弃 tool_calls（孤儿 tool 消息）。导出仅供单测直测两分支。
+ */
+export function pushUserNote(messages: ChatMessage[], content: string): void {
+  const last = messages[messages.length - 1];
+  if (last && (last.role === 'user' || last.role === 'tool')) {
+    last.content = `${last.content}\n\n${content}`;
+    // 并入后重估 tokens（与 push 同口径；images 未变化，随 content 一并重算）
+    last.tokens = estimateMessageTokens(last);
+    return;
+  }
+  push(messages, { role: 'user', content });
+}
+
+// P3-2 已知：本函数与 context/tokens.ts 的 estimateTextTokens 口径并存，本轮不统一。
 function estimateTokensText(text: string): number {
   const cjk = (text.match(/[\u3200-\u9FFF\uF900-\uFAFF]/g) ?? []).length;
   return cjk + Math.ceil((text.length - cjk) / 3);
@@ -415,6 +434,10 @@ async function* chatStream(
     }
     const acc = new ToolCallAccumulator();
     let text = '';
+    // W-P3-4：text_delta 与 thinking_delta 均视为「已下发」——thinking 已流式推给
+    // UI（chat.ts thinkingText += 不回撤），若仅看 text 会导致「失败尝试 thinking +
+    // 重试 thinking」在本次对话中重复渲染，故重试 gate 以 emitted 为准（更保守）。
+    let emitted = false;
     let usage: Usage = { inputTokens: 0, outputTokens: 0, costUsd: 0 };
     let streamError = '';
     let retriable = false;
@@ -437,9 +460,11 @@ async function* chatStream(
         switch (ev.type) {
           case 'text_delta':
             text += ev.text;
+            emitted = true;
             yield { kind: 'delta', ev };
             break;
           case 'thinking_delta':
+            emitted = true;
             yield { kind: 'delta', ev };
             break;
           case 'tool_call_delta':
@@ -464,12 +489,15 @@ async function* chatStream(
       retriable = true;
     }
 
-    // B3：只要本次流以 error 结束就视为失败，与「是否已产出部分文本」无关。
-    // 有部分文本时静默当成功会把截断的 partial text 当终稿（且丢掉后续内容），
-    // 改为重试或显式抛错 —— 重试耗尽时宁可报错也不静默截断。
+    // B3：只要本次流以 error 结束就视为失败，与「是否已产出部分文本」无关，
+    // 绝不把 partial text 当 success 返回。
+    // P1-2 + W-P3-4：已向 UI 下发过任何增量（text_delta 或 thinking_delta）时不再重试
+    // ——hub/Web 按增量事件即时累计，重试会让「失败尝试的 partial + 重试全文」一起
+    // 落库/渲染（历史重复内容），因此改为显式抛错终止本轮；零产出（emitted 为 false）
+    // 的错误仍走重试，partial tool_call 且零下发的用例行为不变。
     if (streamError) {
       lastError = streamError;
-      if (retriable && attempt < maxRetries) continue;
+      if (retriable && !emitted && attempt < maxRetries) continue;
       throw new Error(`llm stream failed: ${streamError}`);
     }
 

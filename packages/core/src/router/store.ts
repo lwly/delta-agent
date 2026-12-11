@@ -95,6 +95,16 @@ export interface ListWorkerTaskOpts {
   limit?: number;
 }
 
+/** executorStats 行：executor 为 NULL = 内置引擎。 */
+export interface ExecutorStatRow {
+  executor: string | null;
+  status: WorkerTaskStatus;
+  n: number;
+  input_tokens: number;
+  output_tokens: number;
+  metered_cost_usd: number;
+}
+
 /**
  * worker_tasks 表访问层。claimSlot 是单条 UPDATE 的原子认领（并发两次只有一次 changes===1）。
  */
@@ -244,6 +254,32 @@ export class WorkerTaskStore {
       )
       .get(routerSessionId) as { n: number };
     return r.n;
+  }
+
+  /**
+   * F-61 fleet 聚合：按 executor × status 计数（活跃态全量 + sinceTs 之后的终态），
+   * token / metered 金额经 worker_session_id 从 usage 聚合（不双写金额；subscription 不计金额）。
+   */
+  executorStats(sinceTs: number): ExecutorStatRow[] {
+    return this.db
+      .prepare(
+        `SELECT w.executor AS executor, w.status AS status, COUNT(*) AS n,
+                COALESCE(SUM(u.input_tokens), 0) AS input_tokens,
+                COALESCE(SUM(u.output_tokens), 0) AS output_tokens,
+                COALESCE(SUM(u.metered_cost_usd), 0) AS metered_cost_usd
+         FROM worker_tasks w
+         LEFT JOIN (
+           SELECT session_id, SUM(input_tokens) AS input_tokens, SUM(output_tokens) AS output_tokens,
+                  SUM(CASE WHEN billing = 'metered' THEN cost_usd ELSE 0 END) AS metered_cost_usd
+           FROM usage
+           WHERE session_id IN (SELECT worker_session_id FROM worker_tasks WHERE finished_at >= ?)
+           GROUP BY session_id
+         ) u ON u.session_id = w.worker_session_id
+         WHERE w.status IN ('queued', 'preflight', 'running', 'needs_decision')
+            OR (w.status IN ('done', 'failed', 'canceled') AND w.finished_at >= ?)
+         GROUP BY w.executor, w.status`,
+      )
+      .all(sinceTs, sinceTs) as ExecutorStatRow[];
   }
 
   /** 某时刻之后的终态任务（digest 窗口判定 / 台账完成桶）。finished_at DESC。 */

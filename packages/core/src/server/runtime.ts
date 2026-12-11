@@ -99,6 +99,9 @@ export interface ServeRuntime {
   /** 实际监听端口 */
   port: number;
   server: http.Server;
+  /** F-61 §3.5：ACP server 等非 HTTP 通道复用同一 hub（门禁/配额/调度与 Web 完全同源） */
+  hub: SessionHub;
+  service: SessionService;
   /** 停止服务：关 server → 断 MCP → 关 SQLite（幂等） */
   dispose(): Promise<void>;
 }
@@ -360,6 +363,8 @@ export async function createServeRuntime(opts: ServeRuntimeOptions = {}): Promis
   return {
     port: actualPort,
     server,
+    hub,
+    service,
     async dispose(): Promise<void> {
       if (disposed) return;
       disposed = true;

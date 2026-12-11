@@ -1,6 +1,6 @@
 # F-61 设计提案：Agent 指挥台（External Agent Fleet Control Plane）
 
-> 状态：**提案 r2（待评审）** ｜ 日期：2026-12-04 ｜ 编号：F-61（F-60 之后第一个空闲号）
+> 状态：**r3 已裁决（2026-12-10，§7 全按推荐口径），进入实施** ｜ 日期：2026-12-04 ｜ 编号：F-61（F-60 之后第一个空闲号）
 > 上游依赖：F-55（外部 CLI Agent 接入，已交付）、F-58（Router–Worker 调度，已交付）、F-22（cron）、F-31（成本报表）
 > 一句话定位：**delta 不做第 N 个 harness，做 harness 之上的指挥台**——统一调度、看护、核算所有 agent（内置三引擎 + claude-code / codex / 任意 ACP agent）。
 
@@ -47,13 +47,23 @@ F-61 的答案是把这三问做成产品能力。
 
 **缺口**：外部 agent 状态散在三处——设置页（探测/登录态）、任务台（委派）、会话列表；无「此刻全员状态」视图。
 
-**设计**：新增聚合只读端点 `GET /api/fleet`（走 `plugin-builtin-routes` 声明式路由，不进 `http.ts` 手写分支），一次返回：
+**实施状态（2026-12-10）**：✅ `GET /api/fleet` **已实现**（P0，纯读聚合；commit `e931edf`）。实际落点：
 
-- 每个 agent：id / tier / 版本 / 登录态 / enabled（数据源与 `router/preflight.ts` 同源，不另起判据）；
-- 运行中：当前活跃 worker_tasks 按 executor 分组计数（内置 + 各外部 agent）；
-- 近 24h：按 executor 聚合的 ok / failed / canceled 终态计数与 token 用量（usage 聚合，禁止双写金额，对齐 §4 口径）。
+- 路由：`packages/core/src/server/builtin-routes/fleet.ts`（声明式路由组 `fleet`，`permission: read`）；
+- 聚合：`packages/core/src/router/fleet.ts`（`buildFleetSnapshot`）；SQL 在 `WorkerTaskStore.executorStats`（`packages/core/src/router/store.ts`）；
+- 探测与登录态判据跟 `GET /api/external-agents` / `router/preflight.ts` 同源，不另起判据。
 
-**Web**：新增指挥台视图（走 view 槽，`registerView`）：agent 卡片墙（在线/离线/未登录三态）+ 运行中任务列表 + 失败快报。纯读，零写入口。
+**返回结构**：`{ generatedAt, windowMs, agents[] }`。每个 agent 含 `id / label / tier / version / state / active / recent / tokens / meteredCostUsd`：
+
+- `state` 三态：`online`（探测命中且已登录）/ `login_required`（探测命中未登录）/ `offline`（任务里出现过但当前探测不到）；
+- `active`：`queued / preflight / running / needs_decision` 全量计数；
+- `recent`：近 24h 窗口内 `done / failed / canceled` 终态计数；
+- `tokens`：近 24h 窗口内终态任务按 `worker_session_id` 聚合的 input / output token；
+- `meteredCostUsd`：只计 `billing='metered'` 的金额；subscription 不造虚拟单价、不计入金额。
+
+内置引擎 id 固定为 `builtin`（对应 `worker_tasks.executor` 为 `NULL`）。默认窗口 `windowMs = 24h`。
+
+**Web**：r2 已裁决不做 delta 自己的第三套指挥 UI；该端点的消费方是 Orchestra / BotMaestro（看板与聊天界面里嵌 delta 的 fleet 状态）。
 
 ### 3.2 路由策略（派单决策层）
 
@@ -81,6 +91,8 @@ F-61 的答案是把这三问做成产品能力。
 
 **待确认**：现行外部 worker 非零退出是否已全部落 `failed` 终态（需对照 design-f58 §19 裁决与 watchdog 判据，实施前核实，不臆造）。
 
+**实施注记（2026-12-10）**：`worker_tasks` 已有 `attempt` 列；P1 要先评估能否复用它表达转移/重试次数，而不是新增 `retry_count` 列。
+
 ### 3.4 cron 班次 × executor + 成本报表 agent 维度
 
 **缺口 A**：cron 任务无法指定执行体——定时巡检/跑测试这类「班次」恰恰是指挥台的招牌场景。
@@ -88,6 +100,23 @@ F-61 的答案是把这三问做成产品能力。
 
 **缺口 B**：F-31 报表只有 metered/subscription 二分，无「哪个 agent 花的」维度。
 **设计**：报表新增按 executor（`sessions.external_agent` + `sessions.model` 前缀）的分组汇总页：调用数 / token / （metered 部分）金额。订阅口径维持「订阅内 N 次调用（未计量）」，不造虚拟单价（F-55 §7 红线维持）。
+
+### 3.5 对外暴露：delta 作为 ACP server
+
+**缺口**：Orchestra / BotMaestro 作为工作流层可以把 agent 当黑盒 spawn，但无法在工作流层做好权限桥接、沙箱语义、失败转移与订阅成本口径；delta 需要反向作为一种「可被编排的执行后端」暴露出去。
+
+**实施状态（2026-12-10）**：✅ `delta acp serve` **已实现、待验收**（协议单测与 stdio 往返已跑通；BotMaestro 侧接入尚未做）。
+
+**实际实现口径**：
+
+- 以 stdio 承载 ACP（JSON-RPC 2.0，换行分隔 JSON）；stdout 只出协议帧，日志一律走 stderr；
+- 复用 `createServeRuntime` 装配，运行前门禁 / 配额 / Router-Dispatcher 调度与 Web 同源（ACP 通道自身不托管 cron 自动调度）；
+- `--permission` 只接受 `plan | default`；`yolo` 不开放（双重确认无法经协议完成）；
+- hub 的 `confirm_request` 反向桥接为 ACP `session/request_permission`，选项为 `allow_once / allow_always / reject_once`；client 取消或回包异常一律按拒绝处理；
+- `ask_user` 自动应答，计划审批自动批准（对齐 headless 非交互语义；执行期写操作仍逐次走权限确认）；
+- 运行被拒或失败（`run_error`）回 JSON-RPC 错误 `-32603`；`session/cancel` 让本轮返回 `stopReason: cancelled`；
+- 能力声明：`loadSession: false`，不支持图片；`authMethods` 为空；
+- 落点：`packages/core/src/acp-server/index.ts`（协议适配，包导出 `@delta/core/acp-server`）、`packages/cli/src/acp-serve.ts`（CLI 装配）。
 
 ## 4. 明确不做（继承 F-55 §16 红线）
 
@@ -98,11 +127,11 @@ F-61 的答案是把这三问做成产品能力。
 
 ## 5. 分阶段落地
 
-| 阶段 | 范围 | 出口标准 | 估算 |
-| --- | --- | --- | --- |
-| **P0** | §3.1 `GET /api/fleet` 聚合端点（纯读；UI 不做） + §3.5 delta ACP server 暴露（`delta acp serve`） | fleet 端点全量单测；Orchestra 或 BotMaestro 至少一侧以 delta 为 Provider 端到端派活成功 | ~3 人日 |
-| **P1** | §3.2 路由策略 + §3.3 失败转移（迁移 + retry_count） | 无策略文件零行为差异；转移链单测覆盖（显式指定不转移 / 上限 1 次 / preflight 失败不转移） | ~3 人日 |
-| **P2** | §3.4 cron executor + 报表 agent 维度 | cron 外部执行 preflight 失败有日志；报表分组与 usage 聚合对账一致 | ~2 人日 |
+| 阶段 | 范围 | 出口标准 | 估算 | 进度（2026-12-10） |
+| --- | --- | --- | --- | --- |
+| **P0** | §3.1 `GET /api/fleet` 聚合端点（纯读；UI 不做） + §3.5 delta ACP server 暴露（`delta acp serve`） | fleet 端点全量单测；Orchestra 或 BotMaestro 至少一侧以 delta 为 Provider 端到端派活成功 | ~3 人日 | fleet **已交付**；ACP server **已实现、待验收**（BotMaestro 侧接入尚未做） |
+| **P1** | §3.2 路由策略 + §3.3 失败转移（重试计数优先评估复用 `attempt`） | 无策略文件零行为差异；转移链单测覆盖（显式指定不转移 / 上限 1 次 / preflight 失败不转移） | ~3 人日 | 未开始 |
+| **P2** | §3.4 cron executor + 报表 agent 维度 | cron 外部执行 preflight 失败有日志；报表分组与 usage 聚合对账一致 | ~2 人日 | 未开始 |
 
 提交按仓库门禁：每阶段 `pnpm typecheck && pnpm test`，涉 Web 加 `pnpm smoke:web`，收尾 `pnpm smoke`。
 
@@ -115,11 +144,13 @@ F-61 的答案是把这三问做成产品能力。
 | 订阅成本被误解为「免费」 | 报表口径沿用「未计量」文案，不显示 ¥0.00 |
 | fleet.json 规则格式过度设计 | v1 只支持「关键词/标签 → executor」单层规则，不做表达式引擎 |
 
-## 7. 待评审决策点
+## 7. 评审裁决（2026-12-10：全按推荐）
 
-1. F-61 编号是否可用（本文按 F-60 顺延取 F-61）；
-2. 失败转移是否允许「外部 → 内置引擎」的跨类转移（本稿允许，因为内置引擎永远可用；若认为语义混乱可收紧为仅外部间转移）；
-3. fleet.json 放用户级还是项目级（本稿两级都支持，项目覆盖用户，对齐 SkillLayer 语义）；
-4. 竞速是否值得进 P3（建议先不做）；
-5. **（r2 新增）** §3.5 优先接哪一侧：Orchestra 的 Provider 适配器（Python 侧）还是 BotMaestro 的 driver（TS 侧）？BotMaestro 同为 TS 技术栈、且 ACP 语义同构，接入成本更低，建议先行；
-6. **（r2 新增）** delta ACP server 模式是对外开源卖点，是否顺带把 F-55 的 client 侧三档适配器复用到 server 侧权限语义（ACP `session/request_permission` 反向桥接 delta 的 ConfirmDecision）。
+| # | 决策点 | 裁决 |
+| --- | --- | --- |
+| 1 | F-61 编号 | **采用 F-61** |
+| 2 | 失败转移是否允许「外部 → 内置引擎」跨类转移 | **允许**（内置引擎恒可用）；上限 1 次、显式指定不转移、preflight 失败不转移等红线不变 |
+| 3 | fleet.json 层级 | **用户级 `~/.delta/fleet.json` + 项目级 `<project>/.delta/fleet.json` 两级，项目覆盖用户**（对齐 SkillLayer 语义） |
+| 4 | 竞速是否进 P3 | **不做**（维持 §4 红线） |
+| 5 | §3.5 优先接入侧 | **先接 BotMaestro**（TS 同栈、ACP 语义同构）；Orchestra 后续 |
+| 6 | ACP server 是否复用 client 侧权限语义 | **复用**：ACP `session/request_permission` 反向桥接 delta 的 ConfirmDecision，权限三档不可绕过 |

@@ -792,6 +792,11 @@ export class SessionHub {
         answeredCalls.clear();
       }
     };
+    // W-P3-5（已知行为，产品拍板暂接受）：失败轮已下发的 partial turnText 仍会经此
+    // 落为 assistant 消息，消息本身无「已截断/失败」标记——任务状态收敛为 failed 且有
+    // error notice，但历史里这条半截回答外观上与完整回答无异，回放/二次提问时有误导
+    // 可能。如需消除须在 runError 时给本轮消息加截断标记（改 appendMessage/schema，
+    // 成本较高），待产品决策后另行实现。
     const saveTurnAssistant = () => {
       if (turnSaved) return;
       if (!turnText && turnCalls.length === 0) return;
@@ -1104,6 +1109,8 @@ export class SessionHub {
               this.log('error', ev.message, sessionId);
               // F-58（§6③/AC3）：致命错误置 runError——onRunFinished 据此把任务收敛为
               // failed(runtime)；不置值则外部引擎「exit≠0 且无产出」会被误标 done
+              // W-P3-5：runError 后 done 落库的 partial turnText 不带失败标记（见
+              // saveTurnAssistant 处注释），产品拍板暂接受该行为
               runError = ev.message;
             }
             break;

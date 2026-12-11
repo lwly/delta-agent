@@ -1,6 +1,7 @@
 # F-22 定时任务/自动化 —— 设计与实现说明
 
 > 状态：✅ 2026-10-23 交付（core 内核 + CLI 子命令组 + Web 调度面板；36 + 6 例单测全绿）
+> PRD 来源：`docs/PRD.md` F-22 总条目；Web 全栈改版增量见 `docs/prd-f22b-cron-workbuddy-ui.md`。
 
 ## 1. 目标与范围
 

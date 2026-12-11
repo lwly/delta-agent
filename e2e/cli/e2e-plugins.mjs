@@ -13,7 +13,8 @@ import { installE2ePluginFixture } from '../../scripts/e2e-plugin-fixture.mjs';
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
 function sqliteServeReady() {
-  if (Number(process.versions.node.split('.')[0]) < 20) return false;
+  const [major, minor] = process.versions.node.split('.').map(Number);
+  if (major < 20 || (major === 20 && minor < 3)) return false;
   try {
     const req = createRequire(path.join(repoRoot, 'packages/core/package.json'));
     const Database = req('better-sqlite3');
@@ -67,7 +68,7 @@ function runCli(args, env = {}) {
 }
 
 if (!sqliteServeReady()) {
-  console.log('⊘ 跳过 serve 插件 E2E（需 Node >= 20 且 better-sqlite3 可用）');
+  console.log('⊘ 跳过 serve 插件 E2E（需 Node >= 20.3 且 better-sqlite3 可用）');
 } else {
 const servePort = 17902;
 const dbPath = path.join(home, '.delta', 'agent.db');

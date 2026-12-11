@@ -1,6 +1,7 @@
 # 架构收口改造方案：多模式归一（P0–P2）
 
-> 状态：**已评审通过（决策已裁决，待实施）** ｜ 日期：2026-11-09 ｜ 评审确认：2026-11-09  
+> 状态：**已实施（2026-12-10 代码核对回写）** ｜ 日期：2026-11-09 ｜ 评审确认：2026-11-09  
+> **回写说明（2026-12-10）：** T1–T9 已在本仓库落地（早期「交付边界」口径作废，保留原文作历史记录）；§4 验收清单按代码与测试逐项核对后勾选，证据见各条括注。  
 > **交付边界：本仓库本轮只交付文档，不修改任何业务代码。** 下文 T1–T9 的代码改动在独立实施项目／仓库中进行；本文件是实施规格与验收依据，实施方按 §1 门禁逐任务验收。文中所有路径均相对 `delta-agent` 仓库根目录，实施仓库若目录结构不同需先做路径映射。  
 > 适用分支：自 `main` 切 `refactor/architecture-consolidation`（实施仓库自行确定分支名）  
 > 关联：`docs/design-f58-router-worker.md`（含 §19 裁决）、`docs/plans/2026-11-06-f58-router-worker.md`（实施格式基线）、`docs/design-f59-scope-cron-logs.md`、`docs/design-f22-cron.md`  
@@ -274,6 +275,8 @@ graph TD
 - **T4b** `hub.send` 接入（chat / worker / router 三条路径）
 - **T4c** headless + cron spawn + dispatcher 接入（跨进程侧）
 
+> 2026-12-11 回写：TUI 交互与 `delta evals` 不在原「4 类 origin」验收清单内，曾形成口径缺口；现二者经 `packages/cli/src/run-gate.ts` 以 `chat` origin 统一接入 `authorizeRun`，权限档与 yolo 双重确认不再由入口自行复制判定。
+
 **完成判据（验收点）:**
 1. 4 类 origin（`chat`、`worker`、`cron`、`external`）各 1 个用例：门禁返回 `ok:false` 时 **LLM 调用数为 0、spawn 进程数为 0、不写任何 message**（用 fake provider / fake executor 计数断言）。
 2. 权限一致性：同一 `plan` 档会话分别从 Web 与 cron 两条路径触发，两者的工具能力判定结果一致；`yolo` 仍要求双 flag 且由 gateway 单点产出。
@@ -425,18 +428,18 @@ graph TD
 
 ## 4. 收尾验收核对
 
-> 由**实施仓库**逐项勾选；本仓库本轮只有文档变更，不代勾。
+> 2026-12-10 在本仓库按代码与测试逐项核对勾选（括注为证据位置）。
 
-- [ ] **P0** `delta serve` 单独运行时定时任务自动触发；关闭开关后不触发；双实例不双跑
-- [ ] **P0** 侧栏只列 chat 会话；worker/router 会话仍可从任务台打开；日志归属不回归
-- [ ] **P0** 切换项目后当前会话与文件面板作用域复位
+- [x] **P0** `delta serve` 单独运行时定时任务自动触发；关闭开关后不触发；双实例不双跑（`core/test/serve-runtime.test.ts`、`cron-store.test.ts`、`cron-runner.test.ts`）
+- [x] **P0** 侧栏只列 chat 会话；worker/router 会话仍可从任务台打开；日志归属不回归（`core/test/server.test.ts`、`web/src/stores/workspace.test.ts`）
+- [x] **P0** 切换项目后当前会话与文件面板作用域复位（`web/src/stores/workspace.test.ts`）
 - [x] **P0** 术语表落地，F-49 / CronModal / 通知双路三处文档漂移已回写（2026-11-10 增 §15 内置工具数 + technical-design / PRD / README 回写）
-- [ ] **P1** 4 类 origin 的运行前门禁走同一 `RunGateway`，拒绝时零 LLM 调用、零子进程
-- [ ] **P1** 4 套状态机全部映射到 `CanonicalRunStatus`；项目级 activity SSE 生效且断线降级可用
-- [ ] **P1** cron / 日志后端按 `project_id` 过滤；项目作用域下 cron 调度行可见
-- [ ] **P2** 阈值单一来源、路由表权限声明可测、消息流三处共用配对逻辑
-- [ ] `pnpm typecheck && pnpm test && pnpm smoke && pnpm smoke:web && pnpm e2e` 全绿
-- [ ] `git diff --stat` 中无 `sessions` 迁移文件变更（本方案零 DB migration）
+- [x] **P1** 4 类 origin 的运行前门禁走同一 `RunGateway`，拒绝时零 LLM 调用、零子进程（`core/src/gateway/`、`core/test/gateway.test.ts`）
+- [x] **P1** 4 套状态机全部映射到 `CanonicalRunStatus`；项目级 activity SSE 生效且断线降级可用（`core/src/run-status.ts`、`core/test/run-status.test.ts`、`web/src/composables/useActivityStream.test.ts`）
+- [x] **P1** cron / 日志后端按 `project_id` 过滤；项目作用域下 cron 调度行可见（`core/src/server/log-project-filter.ts`、`web/src/stores/tasks.test.ts`）
+- [x] **P2** 阈值单一来源、路由表权限声明可测、消息流三处共用配对逻辑（`core/test/quota.test.ts`、`watchdog-registry.test.ts`；`core/src/server/builtin-routes/`；`web/src/composables/useSessionTranscript.test.ts`）
+- [x] `pnpm typecheck && pnpm test && pnpm smoke && pnpm smoke:web && pnpm e2e` 全绿（2026-12-10 基线，Node 20.20.1）
+- [x] `git diff --stat` 中无 `sessions` 迁移文件变更（本方案零 DB migration）
 
 ---
 

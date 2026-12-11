@@ -12,6 +12,7 @@ delta-agent 的寓意即在于此：**它就是驱动代码变化的那股力量
 
 - **四种执行路径**：`react` / `plan-execute` / `multi-agent` 三内置引擎 + **外部 Agent**（`cli:*` / `acp:*`，如 `cli:codebuddy`）；Hub 按会话 `model` 分派，外部会话不走 delta 沙箱与内置工具，用量计入对方 CLI 订阅。
 - **Router / Worker 委派（F-58）**：项目级 **Router 会话**派发用户级委派任务，每任务对应独立 **Worker 会话**；Web 工作台支持任务台、轻首页与进度订阅。
+- **Fleet 聚合 API（F-61）**：`GET /api/fleet` 只读返回内置与外部 agent 的在线态、活跃任务、近 24h 终态 / token / metered 成本，供 Orchestra / BotMaestro 等编排层嵌入。
 - **三种执行模式（内置）**：`--mode react | plan-execute | multi-agent` —— 快问快答用 ReAct，复杂任务用 Plan-and-Execute，大型工程用 Multi-Agent 子代理协作。
 - **模型无关接入层**：Anthropic / OpenAI / DeepSeek / Qwen 及任意 OpenAI 兼容网关；API Key 本地加密；流式 SSE + **模型路由**（`delta models routing`）。
 - **工具生态**：19 个内置工具（含 `task` 子代理、`task_output`、F-58 `dispatch_task` / `task_status`；`run_command` 另支持 `run_in_background`）+ **MCP**（stdio/SSE）+ **Skills** 三层（builtin / user / project）+ **专家库 / 专家团**（F-39，`delta expert`）。
@@ -56,7 +57,7 @@ delta-agent/
 
 ## 环境要求
 
-- Node.js >= 20
+- Node.js >= 20.3
 - pnpm 9.15.9（`packageManager` 字段已锁定，可用 corepack 启用）
 
 ## 快速开始
@@ -145,6 +146,7 @@ delta [options]                     # 启动交互式 TUI 会话
 | 子命令 | 说明 |
 |--------|------|
 | `delta serve` | 启动 Web 控制台与 HTTP/SSE API。默认托管 **cron 调度器**（`--cron-scheduler off` 或 `DELTA_CRON_DISABLE_AUTOTICK=1` 关闭） |
+| `delta acp serve` | 以 stdio ACP server 暴露 delta 执行后端（供 BotMaestro / Orchestra 派活）；`--permission plan\|default`，`--db <path>` |
 | `delta run` | Headless 单次运行，`--json` 输出结构化报告与退出码协议（F-29，适合 CI） |
 | `delta cron …` | 定时任务（`~/.delta/cron.json`）；`serve` 已内置调度时通常无需再跑 `delta cron daemon` |
 | `delta models …` | Provider 配置；含 `routing` 系列子命令（模型路由） |

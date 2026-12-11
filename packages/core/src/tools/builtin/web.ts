@@ -11,6 +11,37 @@ import { wrapUntrusted } from '../../context/untrusted.js';
 const MAX_REDIRECTS = 5;
 
 /**
+ * P1-3：单跳请求超时（fetch 与 DNS 解析共用口径）。headless/cron 链路无外部 abort 信号，
+ * 若无显式超时，工具可挂起到 undici 默认 ~300s，executeEach 需等全部 settle，本轮停滞。
+ * 可用环境变量 DELTA_WEB_FETCH_TIMEOUT_MS 注入覆盖（单测提速用，毫秒）。
+ */
+const REQUEST_TIMEOUT_MS = 30_000;
+
+function requestTimeoutMs(): number {
+  const raw = process.env.DELTA_WEB_FETCH_TIMEOUT_MS;
+  const n = raw ? Number.parseInt(raw, 10) : NaN;
+  return Number.isFinite(n) && n > 0 ? n : REQUEST_TIMEOUT_MS;
+}
+
+/**
+ * 给一个已挂起的 Promise 加显式超时（dns.lookup 无原生超时/信号参数）。
+ * 超时以带 timeout 字样的错误 reject（调用方按 fail-closed 处理）；
+ * 竞态后原 Promise 的 rejection 由 race 的 handler 消化，不会产生 unhandledRejection。
+ *
+ * 已知限制（W-P3-3）：超时后无法取消底层 dns.lookup（Node 无取消 API），
+ * 底层查询会继续占用 libuv 线程池槽位直至自然结束；连续超时极端下可能级联
+ * 使后续 DNS 解析也超时（fail-closed）。发生率低，暂不引入可中止解析器。
+ */
+function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${label} timeout (${ms}ms)`)), ms);
+    timer.unref?.();
+  });
+  return Promise.race([p, timeout]).finally(() => clearTimeout(timer));
+}
+
+/**
  * IPv6 禁用网段表（net.BlockList，Node 20 内置）。
  * IPv4 走 forbiddenV4 的逐段判定，IPv4-mapped IPv6 先归一化为 IPv4 再判定。
  */
@@ -92,9 +123,15 @@ export async function assertPublicUrl(rawUrl: string | URL): Promise<URL> {
   }
   let addrs: Array<{ address: string; family: number }>;
   try {
-    addrs = await dnsPromises.lookup(host, { all: true, verbatim: true });
-  } catch {
-    throw new Error(`dns lookup failed (fail-closed): ${host}`);
+    // P1-3：dns.lookup 无原生超时参数，显式 race 超时；超时同样按解析失败 fail-closed
+    //（错误信息保留 timeout 字样便于辨识）
+    addrs = await withTimeout(
+      dnsPromises.lookup(host, { all: true, verbatim: true }),
+      requestTimeoutMs(),
+      `dns lookup ${host}`,
+    );
+  } catch (e) {
+    throw new Error(`dns lookup failed (fail-closed): ${host} (${(e as Error).message})`);
   }
   if (addrs.length === 0) {
     throw new Error(`dns lookup returned no addresses (fail-closed): ${host}`);
@@ -108,6 +145,36 @@ export async function assertPublicUrl(rawUrl: string | URL): Promise<URL> {
 }
 
 // ── web_fetch ──────────────────────────────────────────────────────────────
+
+/** 响应体大小上限（字节）：超限即停止读取并截断，防止超大响应全量入内存（P2 内存防护） */
+const MAX_BODY_BYTES = 1_000_000;
+
+/**
+ * 带上限读取响应体为 UTF-8 文本：逐 chunk 累计字节，超过 maxBytes 即 cancel 流并
+ * 返回已读部分（附加截断标记）。无流 Response（body 为 null，如测试 mock）退回 res.text()。
+ */
+async function readBodyCapped(res: Response, maxBytes: number): Promise<string> {
+  if (!res.body) return res.text();
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  let bytes = 0;
+  let text = '';
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bytes += value.byteLength;
+      text += decoder.decode(value, { stream: true });
+      if (bytes >= maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        return `${text}\n...[body too large, truncated at ${maxBytes} bytes]`;
+      }
+    }
+    return text + decoder.decode();
+  } finally {
+    reader.releaseLock();
+  }
+}
 
 /** Very small HTML -> text conversion (M1 scope; markdown conversion in M2+). */
 export function htmlToText(html: string): string {
@@ -152,8 +219,16 @@ export const webFetchTool: AgentTool = {
       for (;;) {
         // B1：redirect:'manual' + 逐跳复验 —— 每次 3xx 解析 Location 后对目标
         // 重跑同一套 assertPublicUrl 校验，最终对通过校验的地址再发起真实请求
+        // P1-3：每跳独立超时（headless/cron 无外部 abort 时防止挂起到 undici 默认 ~300s）；
+        // AbortSignal.any 特性探测与 llm/sse.ts 同款，退化时仅挂外部信号
+        //（W-P2-1：engines 已声明 node>=20.3，AbortSignal.any 全量可用，退化分支仅为防御）
+        const timeoutSignal = AbortSignal.timeout(requestTimeoutMs());
+        const signal =
+          typeof AbortSignal.any === 'function'
+            ? AbortSignal.any([ctx.signal, timeoutSignal])
+            : ctx.signal;
         const res = await fetch(current, {
-          signal: ctx.signal,
+          signal,
           redirect: 'manual',
           headers: { 'user-agent': 'delta-agent/0.1' },
         });
@@ -172,8 +247,14 @@ export const webFetchTool: AgentTool = {
           continue;
         }
         const contentType = res.headers.get('content-type') ?? '';
-        const text = await res.text();
-        if (!res.ok) return fail(`http ${res.status}: ${text.slice(0, 500)}`);
+        // P2：响应体带上限读取，防止超大页面全量入内存（无流 Response/测试 mock 兜底 res.text()）
+        const text = await readBodyCapped(res, MAX_BODY_BYTES);
+        if (!res.ok) {
+          // P2-2：非 2xx 错误页正文同样是外部内容，必须与成功路径同口径 untrusted 包裹，
+          // 否则 500 页面内嵌的注入文本会绕过 F-44 直接回灌模型（提示词注入入口）。
+          // 错误页只需诊断信息，截断 500 字符（成功路径正文上限 15k 字符，见下方 capped）。
+          return fail(`http ${res.status}: ${wrapUntrusted(text.slice(0, 500), current.href)}`);
+        }
         const body = contentType.includes('html') ? htmlToText(text) : text;
         // E-3：抓取正文截断收紧（30k → 15k 字符），降低回灌上下文的 token 体积
         const capped = body.length > 15_000 ? body.slice(0, 15_000) + '\n...[truncated]' : body;

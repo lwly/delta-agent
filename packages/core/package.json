@@ -1,6 +1,6 @@
 {
   "name": "@delta/core",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -44,6 +44,10 @@
     "./cron": {
       "types": "./dist/cron/index.d.ts",
       "default": "./dist/cron/index.js"
+    },
+    "./acp-server": {
+      "types": "./dist/acp-server/index.d.ts",
+      "default": "./dist/acp-server/index.js"
     },
     "./git": {
       "types": "./dist/git/index.d.ts",

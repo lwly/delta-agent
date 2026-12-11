@@ -1,14 +1,15 @@
 # F-40 桌面化（Electron，方案 B）技术设计
 
-> 日期：2026-10-26 ｜ 状态：v1 已实现（packages/desktop）｜ 决策记录：工厂放 core / mac+win 双平台首发 / 首版即原生通知
+> 日期：2026-10-26 ｜ 状态：已实现（packages/desktop；含 cron v2 子进程执行器）｜ 决策记录：工厂放 core / mac+win 双平台首发 / 首版即原生通知
+> PRD 来源：`docs/prd-f40-desktop.md`（2026-12-11 回溯补写）。
 
 ## 1. 目标与形态
 
-把 delta-agent 的 Web 控制台形态打包为桌面应用（Electron）。采用**方案 B**：Electron main 进程直接 import `@delta/core`，进程内托管 serve 运行时；BrowserWindow 加载本地 server（回环随机端口）。
+把 delta-agent 的 Web 控制台形态打包为桌面应用（Electron）。采用**方案 B**：Electron main 进程经 `@delta/host` 薄壳装配 core serve 运行时；BrowserWindow 加载本地 server（回环随机端口）。
 
 ```
 ┌─ Electron main（@delta/desktop）─────────────────────────┐
-│  createServeRuntime(...)  ← core 组装工厂（多宿主共用）      │
+│  createServeRuntime(...)  ← host 薄壳聚合 core（多宿主共用）  │
 │   ├─ SessionService / ToolRegistry+MCP / Skills / Hooks    │
 │   ├─ SessionHub（notify 注入 ElectronNotifier）             │
 │   └─ createWebServer(127.0.0.1:<随机端口>, authToken)       │
@@ -21,8 +22,8 @@
 
 | 决策 | 结论 | 理由 |
 |------|------|------|
-| 组装工厂位置 | core（`server/runtime.ts`） | desktop 只依赖 core/shared，不拉 react/ink/commander；与 core/server 既有职责一致 |
-| cronExecutor | 工厂**无缺省实现**，宿主显式传入 | 消除 `process.execPath` 隐患（Electron main 里是 GUI 二进制而非 Node）；桌面 v1 不传 → cron「立即运行」400 |
+| 组装工厂位置 | core（`server/runtime.ts`），host 做薄壳聚合 | desktop TS 依赖 core/host/shared，不拉 Ink TUI；`@delta/cli` 仅是 cron 子进程产物依赖（2026-12-11 审计例外口径） |
+| cronExecutor | 工厂**无缺省实现**，宿主显式传入；desktop v2 注入 `createDesktopCronExecutor` | 消除 `process.execPath` 隐患（Electron main 里是 GUI 二进制而非 Node）；以 `ELECTRON_RUN_AS_NODE` 子进程执行 `@delta/cli/dist/index.js run`，找不到入口时保持调度关闭 |
 | 首发平台 | mac + win 双平台 | CI matrix + electron-builder dmg/NSIS |
 | 通知 | 首版即 Electron 原生 `Notification` | 注入点替换，core/notify 零改动；win 需 `setAppUserModelId`；发送失败静默回退语义保持（AC-7） |
 | 签名/分发 | 挂起（发布前补齐） | Apple 证书 / win 证书 / 渠道确认三项延后；开发期无签名构建；不做 MAS（sandbox-exec spawn 会被沙箱卡死） |
@@ -45,7 +46,7 @@
 
 ## 5. 遗留与二期
 
-- cron「立即运行」：桌面 v2 通过可选依赖 `@delta/cli` + `ELECTRON_RUN_AS_NODE` 接入 spawn 执行器（core 执行器已支持 nodePath/env 注入）；
+- cron「立即运行」/托管调度：已按 v2 口径交付——desktop 以 `@delta/cli` 产物 + `ELECTRON_RUN_AS_NODE` 接入 spawn 执行器；该依赖只属于运行时产物，不允许 desktop TS 源码 import cli 内部模块；
 - 自动更新（electron-updater）、safeStorage 迁移评估；
 - CI matrix（macos/windows 构建 + better-sqlite3 双平台 ABI 缓存）与签名配置随证书到位补充；
 - 桌面端 SkillRuntime 绑定启动时 home（项目级 skills 需 UI 创建项目后重启生效）—— v1 已知限制。

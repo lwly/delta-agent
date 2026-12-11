@@ -51,6 +51,7 @@ import { WorktreeBar } from './worktree-bar.js';
 import { theme, icons } from './theme.js';
 import { DiffView } from './diff-view.js';
 import { collectCliBreakdownInput, formatContextPanel, type CliBreakdownSource } from '../context-panel.js';
+import { authorizeCliRun } from '../run-gate.js';
 
 interface Item {
   id: number;
@@ -163,17 +164,14 @@ export function App(props: AppOptions) {
   const registryRef = useRef<ToolRegistry>(props.registry ?? new ToolRegistry());
   const todosRef = useRef<Array<{ content: string; status: 'pending' | 'in_progress' | 'done' }>>([]);
   const budgetRef = useRef<BudgetManager>(new BudgetManager());
-  // F-23 权限模式（会话内固定；yolo 需 CLI 双重开启，再次防御）。
+  // F-23 权限模式（会话内固定；双重开启由 CLI 入口归一、RunGateway 逐轮复核）。
   // PermissionState 持有 allow_session 记忆，整个会话复用同一实例。
   const permsRef = useRef<PermissionState | null>(null);
   if (!permsRef.current) {
-    const mode: PermissionMode =
-      props.permissionMode === 'yolo' && props.yolo
-        ? 'yolo'
-        : props.permissionMode === 'plan'
-          ? 'plan'
-          : 'default';
-    permsRef.current = new PermissionState({ mode, allowlist: props.allowTools });
+    permsRef.current = new PermissionState({
+      mode: props.permissionMode ?? 'default',
+      allowlist: props.allowTools,
+    });
   }
   // F-24 git 集成（会话级复用同一实例）
   const gitRef = useRef<GitIntegration | null>(null);
@@ -291,6 +289,27 @@ export function App(props: AppOptions) {
   // ── engine run ──────────────────────────────────────────────────────────
   const run = useCallback(
     async (userInput: string) => {
+      // 架构收口 T4 残留补齐：TUI 每轮运行先过 RunGateway（拒绝时不落用户消息、
+      // 不注册运行态、不触发 LLM/工具调用）。CLI 入口已把双 flag 归一到 permissionMode；
+      // 此处仍透传原始 --yolo 作为确认事实，由 gateway 单点复核。
+      const gate = await authorizeCliRun({
+        sessionId: props.session.id,
+        projectId: props.session.project_id,
+        model: props.session.model || null,
+        permissionMode: props.permissionMode ?? 'default',
+        yoloConfirmed: props.yolo,
+      });
+      if (!gate.ok || !gate.policy) {
+        addItem({ kind: 'system', text: `✘ 运行被门禁拒绝（${gate.reason}）：${gate.message}` });
+        return;
+      }
+      if (permsRef.current!.policy.mode !== gate.policy.permissionMode) {
+        permsRef.current = new PermissionState({
+          mode: gate.policy.permissionMode,
+          allowlist: props.allowTools,
+        });
+      }
+
       const ac = new AbortController();
       abortRef.current = ac;
       setRunning(true);

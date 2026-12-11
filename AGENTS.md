@@ -8,7 +8,7 @@
 
 ### 技术栈
 
-- 语言：TypeScript（Node ESM），Node >= 20，pnpm 9.15.9（`packageManager` 已锁定）
+- 语言：TypeScript（Node ESM），Node >= 20.3，pnpm 9.15.9（`packageManager` 已锁定）
 - CLI/TUI：commander + Ink；Web 控制台：Vue 3 + Vite + Pinia；桌面壳：Electron
 - 存储：SQLite（better-sqlite3，WAL 模式），路径默认 `~/.delta/agent.db`
 - 外部集成：Anthropic / OpenAI / DeepSeek / Qwen Provider + OpenAI 兼容网关、MCP 协议（stdio + SSE）、Skills 技能包
@@ -51,16 +51,19 @@ core（引擎核心，只依赖 shared）
   ↑
 plugins/*（内置插件，只依赖 core）
   ↑
-host（组装 core + 全部内置插件）
+host（组装 core + serve/host 侧内置插件）
   ↑
-cli（依赖 core / host / shared）        desktop（依赖 core / host / shared）
+cli（依赖 core / host / shared）        desktop（依赖 core / host / shared；cli 仅限 cron 子进程产物）
 
 web —— 独立前端包，通过 HTTP/SSE 与 host 通信，不 import core 运行时
 ```
 
+- 例外口径（2026-12-11 审计回写）：
+  - `@delta/plugin-builtin-commands` 是 CLI 命令树的产物壳，允许依赖 `@delta/cli`；它不是 serve/host 运行时插件，`host` 不得依赖它（避免 host→cli 环），业务命令实现仍归 `packages/cli`。
+  - `desktop → cli` 仅限以 `ELECTRON_RUN_AS_NODE` 子进程执行 `@delta/cli/dist/index.js run` 的打包/运行时产物依赖；desktop TS 源码不得 import `@delta/cli` 内部模块。
 - 跨 package 改动前先确认依赖方向合法；不得在 shared 中引入 core/cli 类型，不得让 core 反向感知 cli/web。
 - 新增能力优先在既有抽象上扩展：Provider 接入层、工具注册表（ToolRegistry）、MCP 客户端、Skills 加载器、权限档位、记忆分层（L1 会话 / L2 SQLite 动态 / L3 静态 MD）、内置插件包；不旁路另起一套。
-- `packages/core/src/server/http.ts` 是 REST API 路由所在；新路由按收口方案优先走 `plugin-builtin-routes` 声明式路由表，不再往 http.ts 手写 if/else 里堆。
+- REST 路由已收口为声明式路由表：实现落在 `packages/core/src/server/builtin-routes/*.ts`（按领域分组），`@delta/plugin-builtin-routes` 只是转出 `BUILTIN_HTTP_ROUTE_GROUPS` 的薄壳；`packages/core/src/server/http.ts` 只做分发，新路由加路由组，不往 http.ts 手写分支。`plugins/*` 与 `host` 均为转出 core 的薄壳，业务代码写在 core。
 - 运行前门禁（权限/配额/scope）以 `RunGateway` 收口方案为目标，不在各入口自行复制校验。
 
 ### 范围纪律
@@ -73,7 +76,7 @@ web —— 独立前端包，通过 HTTP/SSE 与 host 通信，不 import core �
 
 ### 环境与构建
 
-- Node >= 20，pnpm 9.15.9；`@delta/shared`、`@delta/core` 的类型入口指向 `dist/*.d.ts`，单独跑某包 typecheck 前需先 `pnpm build:deps`。
+- Node >= 20.3，pnpm 9.15.9；仓库带 `.nvmrc`（20），本机 nvm 默认若为 18 需先 `nvm use`——pnpm 全局 shim 会沿用 PATH 中的 node，v18 下 `pnpm test` 会被 `verify-node.mjs` 拦截；`@delta/shared`、`@delta/core` 的类型入口指向 `dist/*.d.ts`，单独跑某包 typecheck 前需先 `pnpm build:deps`。
 - `delta serve` 默认托管 cron 调度器；本地调试可用 `DELTA_CRON_DISABLE_AUTOTICK=1` 关闭。
 
 ### 提交前门禁（必须通过）
@@ -100,4 +103,5 @@ pnpm smoke       # 冒烟；Web 界面改动另跑 pnpm smoke:web
 ### 行为约定
 
 - 动手前先 `ls` / `grep` 摸清既有实现与命名习惯，不臆造接口、字段、状态值、配置键；查不到就标注待确认。
+- 新增 CLI 顶层命令时，必须同时加进 `BUILTIN_CLI_TOP_LEVEL_COMMANDS`（`packages/cli/src/builtin-commands/mount.ts`）。否则会被裸任务路由（`packages/cli/src/index.ts` 的 `runCli`）改写成 `delta run "<命令>"`；`acp` 最初就是这样被吞掉的。
 - 长任务默认参数：单任务最大轮次 50（`--max-turns`），会话级 token 预算默认 200k tokens / ¥5。

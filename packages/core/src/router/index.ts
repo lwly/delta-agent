@@ -9,3 +9,4 @@ export * from './dispatcher.js';
 export * from './preflight.js';
 export * from './watchdog.js';
 export * from './ledger.js';
+export * from './fleet.js';

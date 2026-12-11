@@ -9,8 +9,9 @@ import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
-if (Number(process.versions.node.split('.')[0]) < 20) {
-  console.error(`✘ 需要 Node >= 20（当前 ${process.version}）。见 .nvmrc`);
+const [nodeMajor, nodeMinor] = process.versions.node.split('.').map(Number);
+if (nodeMajor < 20 || (nodeMajor === 20 && nodeMinor < 3)) {
+  console.error(`✘ 需要 Node >= 20.3（当前 ${process.version}）。见 .nvmrc`);
   process.exit(1);
 }
 const corePkg = path.join(root, 'packages/core/package.json');
