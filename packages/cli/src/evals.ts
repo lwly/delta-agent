@@ -36,6 +36,7 @@ import {
 import { McpManager, loadMcpConfig } from '@delta/core/mcp';
 import { assemblePrompt } from './prompt.js';
 import { normalizeMode, parseAllowTools, resolvePermissionMode } from './shared.js';
+import { authorizeCliRun } from './run-gate.js';
 
 export interface EvalsOptions {
   suite?: string;
@@ -222,6 +223,18 @@ async function runSuiteForProvider(
     return await runEvalSuite(
       suite,
       async (task) => {
+        // 架构收口 T4 残留补齐：evals 每个用例都是一轮独立运行，先过 RunGateway；
+        // 拒绝发生在建会话 / 预算 / 权限状态之前，保持拒绝零副作用口径。
+        const gate = await authorizeCliRun({
+          projectId: project.id,
+          model,
+          permissionMode,
+          yoloConfirmed: Boolean(opts.yolo),
+        });
+        if (!gate.ok || !gate.policy) {
+          throw new Error(`运行被门禁拒绝（${gate.reason}）：${gate.message}`);
+        }
+
         // 逐用例隔离：独立会话 / 预算 / 权限状态（allowlist 记忆不跨用例）
         const session = service.createSession(project.id, {
           title: `evals · ${task.slice(0, 36)}`,
@@ -232,7 +245,7 @@ async function runSuiteForProvider(
           opts.maxCost ? { maxCostUsd: Number(opts.maxCost) } : { maxCostUsd: 0.7 },
         );
         const perms = new PermissionState({
-          mode: permissionMode,
+          mode: gate.policy.permissionMode,
           allowlist: parseAllowTools(opts.allow),
         });
         const outcome = await runHeadless(

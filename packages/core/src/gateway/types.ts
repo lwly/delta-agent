@@ -13,7 +13,7 @@
  */
 import type { PermissionMode } from '@delta/shared';
 
-/** 运行发起方（4 类消费路径 + external 目标形态） */
+/** 运行发起方（4 类消费路径 + external 目标形态；CLI TUI / evals 作为 chat 类入口归一） */
 export type RunOrigin = 'chat' | 'worker' | 'router' | 'cron' | 'external';
 
 /** 运行请求（纯数据；探测所需的真实 IO 由 deps 注入） */

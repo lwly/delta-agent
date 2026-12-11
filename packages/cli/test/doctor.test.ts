@@ -67,7 +67,7 @@ describe('doctorExitCode 聚合', () => {
 
 describe('collectDoctorChecks（offline 注入 home）', () => {
   it('空 home：版本/Node/系统/配置目录全 ok 或 info，无 fail', async () => {
-    const results = await collectDoctorChecks({ homeDir: home, offline: true });
+    const results = await collectDoctorChecks({ probePathEnv: '', homeDir: home, offline: true });
     const byId = new Map(results.map((r) => [r.id, r]));
     const nodeMajor = Number(process.versions.node.split('.')[0]);
     expect(byId.get('node')!.status).toBe(nodeMajor >= 20 ? 'ok' : 'warn');
@@ -85,19 +85,19 @@ describe('collectDoctorChecks（offline 注入 home）', () => {
   it('配置目录可写 → ok', async () => {
     const h = path.join(tmpRoot, 'home-writable');
     mkdirSync(path.join(h, '.delta'), { recursive: true });
-    const results = await collectDoctorChecks({ homeDir: h, offline: true });
+    const results = await collectDoctorChecks({ probePathEnv: '', homeDir: h, offline: true });
     expect(results.find((r) => r.id === 'config-dir')).toMatchObject({ status: 'ok' });
   });
 
   it('Provider 配置 Key 可解密 → ok；换机 Key（伪造密文）→ warn 带 next', async () => {
     const hOk = path.join(tmpRoot, 'home-key-ok');
     writeModels(hOk, encryptKey('sk-test'));
-    const rOk = await collectDoctorChecks({ homeDir: hOk, offline: true });
+    const rOk = await collectDoctorChecks({ probePathEnv: '', homeDir: hOk, offline: true });
     expect(rOk.find((r) => r.id === 'models')).toMatchObject({ status: 'ok' });
 
     const hBad = path.join(tmpRoot, 'home-key-bad');
     writeModels(hBad, 'enc:v1:AAAA:BBBB:CCCC:DDDD'); // 机器号失配时解不出明文
-    const rBad = await collectDoctorChecks({ homeDir: hBad, offline: true });
+    const rBad = await collectDoctorChecks({ probePathEnv: '', homeDir: hBad, offline: true });
     const models = rBad.find((r) => r.id === 'models')!;
     expect(models.status).toBe('warn');
     expect(models.next).toContain('delta models add');
@@ -110,7 +110,7 @@ describe('collectDoctorChecks（offline 注入 home）', () => {
     // 先真实初始化一次库（存在 + 最新 schema），再体检
     const { SessionStore } = await import('@delta/core/session');
     new SessionStore(dbPath).close();
-    const results = await collectDoctorChecks({ homeDir: h, dbPath, offline: true });
+    const results = await collectDoctorChecks({ probePathEnv: '', homeDir: h, dbPath, offline: true });
     const db = results.find((r) => r.id === 'db')!;
     expect(db.status).toBe('ok');
     expect(db.detail).toContain(`v${LATEST_SCHEMA_VERSION}`);
@@ -121,7 +121,7 @@ describe('collectDoctorChecks（offline 注入 home）', () => {
     const dbPath = path.join(h, '.delta', 'agent.db');
     mkdirSync(path.dirname(dbPath), { recursive: true });
     writeFileSync(dbPath, 'not a sqlite file at all');
-    const results = await collectDoctorChecks({ homeDir: h, dbPath, offline: true });
+    const results = await collectDoctorChecks({ probePathEnv: '', homeDir: h, dbPath, offline: true });
     const db = results.find((r) => r.id === 'db')!;
     expect(db.status).toBe('fail');
     expect(db.next).toBeTruthy();
@@ -133,7 +133,7 @@ describe('collectDoctorChecks 外部 Agent 节（F-55 §10 / §5.2）', () => {
   it('外部检查项齐备：probe / login / capabilities / env 恒存在（permissions 项仅在探测命中时出现），且状态不为 fail', async () => {
     const h = path.join(tmpRoot, 'home-external');
     mkdirSync(path.join(h, '.delta'), { recursive: true });
-    const results = await collectDoctorChecks({ homeDir: h, offline: true, probeTimeoutMs: 1500 });
+    const results = await collectDoctorChecks({ probePathEnv: '', homeDir: h, offline: true, probeTimeoutMs: 1500 });
     const byId = new Map(results.map((r) => [r.id, r]));
     for (const id of ['external-probe', 'external-login', 'external-capabilities', 'external-env']) {
       expect(byId.has(id)).toBe(true);
@@ -147,7 +147,7 @@ describe('collectDoctorChecks 外部 Agent 节（F-55 §10 / §5.2）', () => {
   it('能力降级声明固定文案：沙箱 / 内置 Function / 压缩与蒸馏 / 订阅不计费（AC-55-7 doctor 部分）', async () => {
     const h = path.join(tmpRoot, 'home-external-caps');
     mkdirSync(path.join(h, '.delta'), { recursive: true });
-    const results = await collectDoctorChecks({ homeDir: h, offline: true, probeTimeoutMs: 1500 });
+    const results = await collectDoctorChecks({ probePathEnv: '', homeDir: h, offline: true, probeTimeoutMs: 1500 });
     const caps = results.find((r) => r.id === 'external-capabilities')!;
     expect(caps.detail).toContain('不使用 delta 沙箱');
     expect(caps.detail).toContain('内置 Function 不可注入');
@@ -158,14 +158,14 @@ describe('collectDoctorChecks 外部 Agent 节（F-55 §10 / §5.2）', () => {
   it('环境变量提示：含 DELTA_EXTERNAL_CLAUDE_CODE_PATH 展示', async () => {
     const h = path.join(tmpRoot, 'home-external-env');
     mkdirSync(path.join(h, '.delta'), { recursive: true });
-    const results = await collectDoctorChecks({ homeDir: h, offline: true, probeTimeoutMs: 1500 });
+    const results = await collectDoctorChecks({ probePathEnv: '', homeDir: h, offline: true, probeTimeoutMs: 1500 });
     const env = results.find((r) => r.id === 'external-env')!;
     expect(env.detail).toContain('DELTA_EXTERNAL_CLAUDE_CODE_PATH');
   });
 });
 
 describe('MIN_NODE_VERSION', () => {
-  it('与 README/根 package.json 的环境要求一致（>= 20）', () => {
-    expect(MIN_NODE_VERSION).toBe('20.0.0');
+  it('与 README/根 package.json 的环境要求一致（>= 20.3）', () => {
+    expect(MIN_NODE_VERSION).toBe('20.3.0');
   });
 });

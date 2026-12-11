@@ -19,8 +19,8 @@ import { ProviderManager, decryptKeyDetailed, loadModelsFile } from '@delta/core
 import { KNOWN_AGENTS, checkLoginState, ensureExternalAdapters, externalEnvPathName } from '@delta/core/external';
 import { compareVersions, detectChannel } from '@delta/core/update';
 
-/** 最低要求的 Node 主版本（与根 package.json engines / README 环境要求一致） */
-export const MIN_NODE_VERSION = '20.0.0';
+/** 最低要求的 Node 版本（与根 package.json engines / README 环境要求一致） */
+export const MIN_NODE_VERSION = '20.3.0';
 
 export type DoctorStatus = 'ok' | 'warn' | 'fail' | 'info';
 
@@ -45,6 +45,8 @@ export interface DoctorOptions {
   timeoutMs?: number;
   /** F-55 外部 agent 版本探测超时（ms；缺省 core PROBE_TIMEOUT_MS，测试可调小） */
   probeTimeoutMs?: number;
+  /** F-55 PATH 探测环境串（测试注入空串隔离真实 PATH；缺省读 process.env.PATH） */
+  probePathEnv?: string;
 }
 
 /** 判定最终退出码：任一 fail → 1（warn/info/ok 均 0）。 */
@@ -219,6 +221,7 @@ async function checkExternalAgents(opts: DoctorOptions): Promise<DoctorCheckResu
   const detected = await ensureExternalAdapters({
     ...(opts.homeDir !== undefined ? { homeDir: opts.homeDir } : {}),
     ...(opts.probeTimeoutMs !== undefined ? { probeTimeoutMs: opts.probeTimeoutMs } : {}),
+    ...(opts.probePathEnv !== undefined ? { probePathEnv: opts.probePathEnv } : {}),
   });
 
   // 探测结果（路径 / 版本 / 来源 env|cache|path）
