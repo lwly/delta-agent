@@ -20,11 +20,12 @@
 - **不是什么**：不是会话持久属性（`sessions.mode` 只是恢复时的缺省值）；不是会话 kind（router 会话派发的 Worker 子任务同样跑 EngineMode）；也不是权限档位（plan/default/yolo，见 §10 备注与 F-22b）。
 - **代码位置**：`packages/core/src/engine/mode-prompt.ts:7`（`EngineMode` 定义）；分派 `packages/core/src/server/hub.ts:894-902` 附近（四路引擎分派，收口红线：不得改）。
 
-## 3. PlanTaskNode（Plan 节点任务，`tasks` 表）
+## 3. PlanTaskNode（Plan 节点任务，`tasks` 表）与 PlanRun（`plan_runs` 表）
 
-- **是什么**：F-15b plan-execute 模式下，一个 Plan 的节点执行记录（状态机 queued → running → completed|failed|canceled，带租约/心跳崩溃恢复）。「任务」在本模块语境 = Plan 节点。
-- **不是什么**：不是 `worker_tasks`（见 §4）；不是会话（每个节点属于一个 plan_revision）；两表**禁止合并**（`packages/core/src/session/migrations.ts:190-193` 注释与 design-f58 §7.3 明令）。
-- **代码位置**：DDL `packages/core/src/session/migrations.ts:84`（`CREATE TABLE tasks`）；行类型 `packages/core/src/session/tasks.ts:15`（`TaskRow`）；状态机 `packages/core/src/session/tasks.ts:13`；访问层 `packages/core/src/session/tasks.ts:56`（`TaskStore`，T3 起另有别名 `PlanTaskStore`，见 §11）；节点 JSON 结构 `packages/shared/src/index.ts:76`（`TaskNode`）。
+- **PlanTaskNode 是什么**：F-15b plan-execute 模式下，一个 Plan 的节点执行记录（状态机 queued → running → completed|failed|canceled，带租约/心跳崩溃恢复）。「任务」在本模块语境 = Plan 节点。
+- **PlanRun 是什么**：长任务断点续跑的 Plan 级运行记录（原始输入、模式、Plan 快照、审查轮次、active/completed/failed/canceled）。`tasks` 是节点权威状态，`plan_runs` 是 Plan 结构/阶段快照；恢复时二者水合，已完成节点不重跑。
+- **不是什么**：二者都不是 `worker_tasks`（见 §4）；不是会话；`tasks` 与 `worker_tasks` **禁止合并**（`packages/core/src/session/migrations.ts:190-193` 注释与 design-f58 §7.3 明令）。PlanRun 也不改变 F-58 dispatcher「重启不自动续跑委派任务」的口径。
+- **代码位置**：DDL `packages/core/src/session/migrations.ts`（`CREATE TABLE tasks` / `CREATE TABLE plan_runs`）；行类型 `packages/core/src/session/tasks.ts`（`TaskRow`）与 `packages/core/src/session/plan-runs.ts`（`PlanRunRow`）；访问层 `packages/core/src/session/tasks.ts`（`TaskStore`，T3 起另有别名 `PlanTaskStore`，见 §11）与 `packages/core/src/session/plan-runs.ts`（`PlanRunStore`）；恢复编排 `packages/core/src/engine/plan-resume.ts`；节点 JSON 结构 `packages/shared/src/index.ts`（`TaskNode`）。
 
 ## 4. Delegation（委派任务，`worker_tasks` 表）
 

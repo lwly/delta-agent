@@ -5,7 +5,7 @@ import * as path from 'node:path';
 import type { HeadlessOutcome } from '../src/headless.js';
 import { evaluateChecks, validateChecks } from '../src/evals/checks.js';
 import { runEvalSuite, validateSuite } from '../src/evals/runner.js';
-import { BUILTIN_SUITE, filterCases, loadEvalSuite } from '../src/evals/suites.js';
+import { BUILTIN_LONG_HORIZON_SUITE, BUILTIN_SUITE, filterCases, loadEvalSuite } from '../src/evals/suites.js';
 import {
   buildBaseline,
   compareBaseline,
@@ -197,6 +197,31 @@ describe('suites', () => {
   it('内置套件自洽：校验通过且判分规则非空', () => {
     expect(validateSuite(BUILTIN_SUITE)).toEqual([]);
     expect(BUILTIN_SUITE.cases.length).toBeGreaterThanOrEqual(5);
+    expect(validateSuite(BUILTIN_LONG_HORIZON_SUITE)).toEqual([]);
+    expect(BUILTIN_LONG_HORIZON_SUITE.cases.some((c) => c.mode === 'multi-agent')).toBe(true);
+    expect(BUILTIN_LONG_HORIZON_SUITE.cases.some((c) => c.mode === 'plan-execute')).toBe(true);
+  });
+
+  it('loadEvalSuite 支持内置长任务套件别名', () => {
+    expect(loadEvalSuite('builtin-long-horizon').name).toBe('builtin-long-horizon');
+    expect(loadEvalSuite('builtin:long-horizon').name).toBe('builtin-long-horizon');
+    expect(loadEvalSuite('builtin-core').name).toBe('builtin-core');
+  });
+
+  it('validateSuite：非法 mode 在加载期检出', () => {
+    const errs = validateSuite({
+      name: 'bad-mode',
+      cases: [
+        {
+          id: 'bad',
+          title: 'bad',
+          task: 'x',
+          mode: 'gang' as never,
+          checks: [{ kind: 'completed' }],
+        },
+      ],
+    });
+    expect(errs.some((e) => e.includes('mode 必须是'))).toBe(true);
   });
 
   it('loadEvalSuite：JSON 文件加载 + 校验失败抛错', () => {
@@ -330,13 +355,16 @@ describe('report', () => {
 // ── CaseRunner 契约（类型层面引用，防漂移）──────────────────────────────────
 
 describe('caseRunner contract', () => {
-  it('runEvalSuite 传入的 runner 收到用例 task 原文', async () => {
+  it('runEvalSuite 传入的 runner 收到用例 task 原文与完整用例定义', async () => {
     const seen: string[] = [];
-    const runner: CaseRunner = async (task) => {
+    const modes: Array<string | undefined> = [];
+    const runner: CaseRunner = async (task, evalCase) => {
       seen.push(task);
+      modes.push(evalCase.mode);
       return makeOutcome();
     };
-    await runEvalSuite({ name: 's', cases: [CASE] }, runner, { provider: 'p', model: 'm' });
+    await runEvalSuite({ name: 's', cases: [{ ...CASE, mode: 'multi-agent' }] }, runner, { provider: 'p', model: 'm' });
     expect(seen).toEqual(['做一件事']);
+    expect(modes).toEqual(['multi-agent']);
   });
 });

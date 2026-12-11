@@ -119,8 +119,8 @@ export class WorkerTaskStore {
       .prepare(
         `INSERT INTO worker_tasks
            (id, project_id, router_session_id, title, goal, acceptance, role_label, executor,
-            permission_mode, status, priority, depends_on, artifacts, attempt, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+            permission_mode, mode, status, priority, depends_on, artifacts, attempt, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
       )
       .run(
         id,
@@ -132,6 +132,7 @@ export class WorkerTaskStore {
         input.role_label ?? null,
         input.executor ?? null,
         input.permission_mode ?? 'default',
+        input.mode ?? 'react',
         status,
         input.priority ?? 1,
         JSON.stringify(input.depends_on ?? []),

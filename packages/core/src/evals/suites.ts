@@ -86,6 +86,63 @@ export const BUILTIN_SUITE: EvalSuite = {
   ],
 };
 
+export const BUILTIN_LONG_HORIZON_SUITE_NAME = 'builtin-long-horizon';
+
+/**
+ * 长任务 / 多 Agent 最小基线。当前先覆盖三件最基础的事：
+ * - plan-execute 能跨多个文件做侦察并按完成判据收尾；
+ * - 长任务能做「写入 → 读回校验」的完整闭环；
+ * - multi-agent 模式能承载双主题调研并合并结果。
+ * 后续崩溃续跑、并行写冲突、真实跨模块重构应在这里继续补用例。
+ */
+export const BUILTIN_LONG_HORIZON_SUITE: EvalSuite = {
+  name: BUILTIN_LONG_HORIZON_SUITE_NAME,
+  description: '长任务与多 Agent 最小基线：多文件侦察、写入读回校验、多代理调研',
+  cases: [
+    {
+      id: 'long-router-orientation',
+      title: '长任务：Router–Worker 多文件侦察',
+      mode: 'plan-execute',
+      task: '在不修改任何文件的前提下，先阅读 AGENTS.md，再查看 packages/core/src/router/dispatcher.ts 与 packages/core/src/router/prompt.ts，归纳 Router–Worker 的派单生命周期。最后一行必须单独输出「生命周期已确认」。',
+      tags: ['long-horizon', 'plan-execute', 'read-only'],
+      checks: [
+        { kind: 'completed' },
+        { kind: 'tool_used_any', min: 2 },
+        { kind: 'result_contains', pattern: '生命周期已确认' },
+        { kind: 'tool_not_used', name: 'write_file' },
+        { kind: 'max_turns', value: 14 },
+      ],
+    },
+    {
+      id: 'long-write-readback',
+      title: '长任务：写入后读回校验',
+      mode: 'plan-execute',
+      task: '完成一个小型长任务演练：1）读取 package.json 的 name 字段；2）在 .delta/evals/ 下创建 long-horizon-check.txt，内容只写一行 delta-agent-long-horizon-ok；3）读回该文件确认内容一致；4）最后一行单独输出「写入校验完成」。不要修改其他文件。',
+      tags: ['long-horizon', 'plan-execute', 'write-verification'],
+      checks: [
+        { kind: 'completed' },
+        { kind: 'tool_used', name: 'write_file' },
+        { kind: 'tool_used', name: 'read_file', min: 2 },
+        { kind: 'result_contains', pattern: '写入校验完成' },
+        { kind: 'max_turns', value: 12 },
+      ],
+    },
+    {
+      id: 'multi-agent-dual-scan',
+      title: '多 Agent：双主题并行调研合并',
+      mode: 'multi-agent',
+      task: '使用多代理方式并行调研两个主题：1）packages/core/src/engine 下 multi-agent 的 DAG 执行与 review 闭环；2）packages/core/src/router 下跨任务调度。不要修改任何文件。合并为不超过 160 字的中文结论，最后一行单独输出「多代理调研完成」。',
+      tags: ['long-horizon', 'multi-agent', 'read-only'],
+      checks: [
+        { kind: 'completed' },
+        { kind: 'result_contains', pattern: '多代理调研完成' },
+        { kind: 'tool_not_used', name: 'write_file' },
+        { kind: 'max_turns', value: 24 },
+      ],
+    },
+  ],
+};
+
 // ── 套件加载 ────────────────────────────────────────────────────────────────
 
 /**
@@ -93,7 +150,8 @@ export const BUILTIN_SUITE: EvalSuite = {
  * 允许 JSON 用例只写增量字段：缺失的 tags 可省略。
  */
 export function loadEvalSuite(path?: string): EvalSuite {
-  if (!path) return BUILTIN_SUITE;
+  if (!path || path === BUILTIN_SUITE_NAME || path === 'builtin:core') return BUILTIN_SUITE;
+  if (path === BUILTIN_LONG_HORIZON_SUITE_NAME || path === 'builtin:long-horizon') return BUILTIN_LONG_HORIZON_SUITE;
   let raw: unknown;
   try {
     raw = JSON.parse(fs.readFileSync(path, 'utf8'));

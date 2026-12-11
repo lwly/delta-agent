@@ -58,10 +58,13 @@ export interface RunOptions {
   db?: string;
   /** F-25 多模态：图片附件路径（可重复传 --image a.png --image b.jpg） */
   image?: string[];
+  /** 恢复当前会话未完成的 Plan（需配合 -r 与 plan/multi 模式） */
+  continuePlan?: boolean;
 }
 
 export async function runHeadlessCommand(opts: RunOptions): Promise<void> {
-  const task = (opts.prompt ?? (Array.isArray(opts.task) ? opts.task.join(' ') : opts.task) ?? '').trim();
+  let task = (opts.prompt ?? (Array.isArray(opts.task) ? opts.task.join(' ') : opts.task) ?? '').trim();
+  if (!task && opts.continuePlan) task = '继续';
   if (!task) {
     console.error('✘ 缺少任务描述。用法：delta run "任务描述"（或 delta run -p "任务" --json）');
     process.exitCode = 1;
@@ -203,7 +206,23 @@ export async function runHeadlessCommand(opts: RunOptions): Promise<void> {
   }
 
   // 权限 / 记忆召回
-  const engineMode: EngineMode = normalizeMode(opts.mode);
+  // 恢复既有会话时，sessions.mode 是缺省执行模式；显式 --mode 仍可覆盖
+  const engineMode: EngineMode = normalizeMode(opts.mode ?? session.mode);
+  if (opts.continuePlan) {
+    const active = service.planRuns.active(session.id);
+    if (engineMode === 'react') {
+      console.error('✘ --continue-plan 仅支持 plan / multi 模式');
+      process.exitCode = 1;
+      service.close();
+      return;
+    }
+    if (!active || active.mode !== engineMode) {
+      console.error('✘ 当前会话没有对应模式的可恢复计划');
+      process.exitCode = 1;
+      service.close();
+      return;
+    }
+  }
   const perms = new PermissionState({
     mode: gate.policy.permissionMode,
     allowlist: parseAllowTools(opts.allow),
@@ -292,6 +311,7 @@ export async function runHeadlessCommand(opts: RunOptions): Promise<void> {
     },
     budget,
     windowTokens: 200_000,
+    plan: opts.continuePlan ? { resume: true } : undefined,
     tasks: service.tasks,
     // F-55 会话续跑（§8）：外部会话注入 resume 令牌（CLI 侧 session id 只作令牌，
     // 不读其历史文件——单一权威规则）与 external_session 上报持久化回调

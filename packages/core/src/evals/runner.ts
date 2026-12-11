@@ -25,6 +25,9 @@ export function validateSuite(suite: EvalSuite): string[] {
     if (seen.has(c.id)) errors.push(`用例 id 重复：${c.id}`);
     seen.add(c.id);
     if (!c.task.trim()) errors.push(`用例 ${c.id} 缺少 task`);
+    if (c.mode !== undefined && !['react', 'plan-execute', 'multi-agent'].includes(c.mode)) {
+      errors.push(`用例 ${c.id} mode 必须是 react / plan-execute / multi-agent`);
+    }
     if (!Array.isArray(c.checks) || c.checks.length === 0) errors.push(`用例 ${c.id} 缺少 checks`);
     else errors.push(...validateChecks(c.checks, c.id));
   }
@@ -70,7 +73,7 @@ export async function runEvalSuite(
     opts.onCaseStart?.(c, i, suite.cases.length);
     let result: CaseResult;
     try {
-      const outcome = await runTask(c.task);
+      const outcome = await runTask(c.task, c);
       const checks = evaluateChecks(c.checks, outcome);
       const failures = checks.filter((k) => !k.ok).map((k) => k.detail);
       result = {

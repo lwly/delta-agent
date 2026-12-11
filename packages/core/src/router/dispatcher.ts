@@ -52,7 +52,7 @@ export interface DispatcherDeps {
   /** 创建 Worker 会话（§7.5 签名；kind='worker' 由服务端固定，T4 装配时接 service） */
   createWorkerSession: (
     projectId: string,
-    opts: { title: string; model: string; taskId: string },
+    opts: { title: string; model: string; taskId: string; mode?: WorkerTaskRow['mode'] },
   ) => { id: string };
   /** Router 会话当前 model（内置 Worker 的 model 推导第一优先，§7.5） */
   getRouterModel?: (routerSessionId: string) => string | null;
@@ -177,6 +177,7 @@ export class Dispatcher {
         title: claimed.title,
         model,
         taskId: claimed.id,
+        mode: claimed.mode,
       });
       this.workerTasks.transition(claimed.id, 'running', { workerSessionId: session.id });
       const depRows = depIds

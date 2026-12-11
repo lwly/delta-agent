@@ -45,8 +45,8 @@ describe('v7 迁移：f58-router-worker', () => {
     try {
       const r = migrate(db);
       expect(r.applied).toContain(7);
-      expect(LATEST_SCHEMA_VERSION).toBe(7);
-      expect(db.pragma('user_version', { simple: true })).toBe(7);
+      expect(LATEST_SCHEMA_VERSION).toBe(9);
+      expect(db.pragma('user_version', { simple: true })).toBe(9);
 
       const kind = columnInfo(db, 'sessions', 'kind');
       expect(kind.type.toUpperCase()).toBe('TEXT');
@@ -120,7 +120,7 @@ describe('v7 迁移：f58-router-worker', () => {
     }
   });
 
-  it('SessionStore 打开即迁移：schemaVersion=7，新会话 kind 默认 chat，可写 kind/task_id', async () => {
+  it('SessionStore 打开即迁移：schemaVersion=9，新会话 kind 默认 chat，可写 kind/task_id', async () => {
     const file = await tmpDb();
     const store = new SessionStore(file);
     try {
@@ -141,6 +141,120 @@ describe('v7 迁移：f58-router-worker', () => {
       expect(() => store.setSessionTask('missing', null)).toThrow('session not found');
     } finally {
       store.close();
+    }
+  });
+});
+
+describe('v8 迁移：worker_tasks.mode', () => {
+  it('空库直达最新版：mode 列存在，NOT NULL 默认 react', () => {
+    const db = new Database(':memory:');
+    try {
+      migrate(db);
+      const mode = columnInfo(db, 'worker_tasks', 'mode');
+      expect(mode.type.toUpperCase()).toBe('TEXT');
+      expect(mode.notnull).toBe(1);
+      expect(mode.dflt_value).toBe("'react'");
+    } finally {
+      db.close();
+    }
+  });
+
+  it('v7 旧库升级：既有 queued 任务回填 react，新任务可持久化 multi-agent', () => {
+    const db = new Database(':memory:');
+    try {
+      for (const m of MIGRATIONS.slice(0, 7)) db.exec(m.sql);
+      db.pragma('user_version = 7');
+      db.prepare(
+        `INSERT INTO worker_tasks (id, project_id, router_session_id, title, goal, created_at, updated_at)
+         VALUES ('wt-old', 'p1', 'r1', '旧任务', 'g', 1, 1)`,
+      ).run();
+
+      migrate(db);
+      expect(db.pragma('user_version', { simple: true })).toBe(9);
+      expect(db.prepare('SELECT mode FROM worker_tasks WHERE id = ?').get('wt-old')).toEqual({ mode: 'react' });
+
+      db.prepare(
+        `INSERT INTO worker_tasks (id, project_id, router_session_id, title, goal, mode, created_at, updated_at)
+         VALUES ('wt-new', 'p1', 'r1', '长任务', 'g', 'multi-agent', 2, 2)`,
+      ).run();
+      expect(db.prepare('SELECT mode FROM worker_tasks WHERE id = ?').get('wt-new')).toEqual({ mode: 'multi-agent' });
+    } finally {
+      db.close();
+    }
+  });
+
+  it('user_version 被改小到 7 后重放：skipIf 跳过重复 ALTER，数据保留', () => {
+    const db = new Database(':memory:');
+    try {
+      migrate(db);
+      db.prepare(
+        `INSERT INTO worker_tasks (id, project_id, router_session_id, title, goal, mode, created_at, updated_at)
+         VALUES ('wt-keep', 'p1', 'r1', '保留', 'g', 'plan-execute', 1, 1)`,
+      ).run();
+      db.pragma('user_version = 7');
+      const r = migrate(db);
+      expect(r.applied).toContain(8);
+      expect(hasColumn(db, 'worker_tasks', 'mode')).toBe(true);
+      expect(db.prepare('SELECT mode FROM worker_tasks WHERE id = ?').get('wt-keep')).toEqual({ mode: 'plan-execute' });
+    } finally {
+      db.close();
+    }
+  });
+});
+
+describe('v9 迁移：plan_runs 长任务恢复', () => {
+  it('空库直达最新版：plan_runs 表、关键列与索引齐备', () => {
+    const db = new Database(':memory:');
+    try {
+      migrate(db);
+      expect(db.pragma('user_version', { simple: true })).toBe(9);
+      for (const col of ['id', 'session_id', 'mode', 'input', 'goal', 'status', 'plan_json', 'round', 'revision']) {
+        columnInfo(db, 'plan_runs', col);
+      }
+      expect(indexNames(db, 'plan_runs')).toContain('idx_plan_runs_session');
+    } finally {
+      db.close();
+    }
+  });
+
+  it('v8 旧库升级：worker_tasks 数据保留，plan_runs 可写入 active 快照', () => {
+    const db = new Database(':memory:');
+    try {
+      for (const m of MIGRATIONS.slice(0, 8)) db.exec(m.sql);
+      db.pragma('user_version = 8');
+      db.prepare(
+        `INSERT INTO worker_tasks (id, project_id, router_session_id, title, goal, mode, created_at, updated_at)
+         VALUES ('wt-before-v9', 'p1', 'r1', '旧任务', 'g', 'multi-agent', 1, 1)`,
+      ).run();
+
+      migrate(db);
+      expect(db.pragma('user_version', { simple: true })).toBe(9);
+      expect(db.prepare('SELECT mode FROM worker_tasks WHERE id = ?').get('wt-before-v9')).toEqual({ mode: 'multi-agent' });
+
+      db.prepare(
+        `INSERT INTO plan_runs (id, session_id, mode, input, goal, status, plan_json, created_at, updated_at)
+         VALUES ('pr1', 's1', 'plan-execute', '原始输入', '目标', 'active', '{"goal":"目标","nodes":[],"revision":1}', 1, 1)`,
+      ).run();
+      expect(db.prepare('SELECT status FROM plan_runs WHERE id = ?').get('pr1')).toEqual({ status: 'active' });
+    } finally {
+      db.close();
+    }
+  });
+
+  it('user_version 被改小到 8 后重放：CREATE IF NOT EXISTS 幂等，既有 plan_runs 数据保留', () => {
+    const db = new Database(':memory:');
+    try {
+      migrate(db);
+      db.prepare(
+        `INSERT INTO plan_runs (id, session_id, mode, input, goal, status, plan_json, created_at, updated_at)
+         VALUES ('pr-keep', 's1', 'multi-agent', '输入', '目标', 'active', '{"goal":"目标","nodes":[],"revision":1}', 1, 1)`,
+      ).run();
+      db.pragma('user_version = 8');
+      const r = migrate(db);
+      expect(r.applied).toContain(9);
+      expect(db.prepare('SELECT id FROM plan_runs WHERE id = ?').get('pr-keep')).toEqual({ id: 'pr-keep' });
+    } finally {
+      db.close();
     }
   });
 });

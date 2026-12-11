@@ -62,7 +62,7 @@ export function emptyCheckpoint(): TaskCheckpoint {
  * 旧名 `TaskStore` 保留兼容（同一类型，零行为差异）。
  */
 export class TaskStore {
-  constructor(private readonly db: Database.Database) {}
+  constructor(readonly db: Database.Database) {}
 
   /** 计划落库（重规划时 revision 覆盖并将节点回 queued，retries 清零）。 */
   createPlan(sessionId: string, plan: Plan): void {
@@ -85,6 +85,50 @@ export class TaskStore {
                updated_at = excluded.updated_at`,
           )
           .run(taskId(sessionId, node.id), sessionId, plan.revision, node.id, JSON.stringify(node), now);
+      }
+    });
+    tx();
+  }
+
+  /**
+   * 按内存 Plan 当前状态同步节点行（审查打回 / 断点恢复用）。
+   * 与 createPlan 的「重规划重置」不同：保留 checkpoint，且 done/failed/skipped
+   * 节点不会被误回 queued，保证崩溃恢复时 DB 状态与内存 DAG 一致。
+   */
+  syncPlan(sessionId: string, plan: Plan): void {
+    const now = Date.now();
+    const tx = this.db.transaction(() => {
+      for (const node of plan.nodes) {
+        const status: TaskStatus =
+          node.status === 'done'
+            ? 'completed'
+            : node.status === 'failed' || node.status === 'skipped'
+              ? 'failed'
+              : 'queued';
+        const result =
+          node.status === 'done'
+            ? (node.result ?? '')
+            : node.status === 'skipped'
+              ? `skipped: ${node.error ?? 'skipped'}`
+              : node.status === 'failed'
+                ? (node.error ?? 'failed')
+                : null;
+        this.db
+          .prepare(
+            `INSERT INTO tasks (id, session_id, plan_revision, node_id, node_json, status, worker_id, lease_until, heartbeat_at, retries, result, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, NULL, ?, ?, ?)
+             ON CONFLICT(id) DO UPDATE SET
+               node_json = excluded.node_json,
+               plan_revision = excluded.plan_revision,
+               status = excluded.status,
+               worker_id = NULL,
+               lease_until = NULL,
+               heartbeat_at = NULL,
+               retries = excluded.retries,
+               result = excluded.result,
+               updated_at = excluded.updated_at`,
+          )
+          .run(taskId(sessionId, node.id), sessionId, plan.revision, node.id, JSON.stringify(node), status, node.retries, result, now);
       }
     });
     tx();
@@ -170,6 +214,18 @@ export class TaskStore {
       .prepare(
         `UPDATE tasks SET status = 'queued', worker_id = NULL, lease_until = NULL, updated_at = ?
          WHERE id = ? AND status = 'failed'`,
+      )
+      .run(now, taskId(sessionId, nodeId));
+    return r.changes > 0;
+  }
+
+  /** 用户暂停：running → queued。与崩溃 requeue 不同，不增加 retries、不视为失败。 */
+  requeueRunning(sessionId: string, nodeId: string): boolean {
+    const now = Date.now();
+    const r = this.db
+      .prepare(
+        `UPDATE tasks SET status = 'queued', worker_id = NULL, lease_until = NULL, heartbeat_at = NULL, updated_at = ?
+         WHERE id = ? AND status = 'running'`,
       )
       .run(now, taskId(sessionId, nodeId));
     return r.changes > 0;

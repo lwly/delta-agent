@@ -248,6 +248,8 @@ export { runEvalSuite, validateSuite, type RunSuiteOptions } from './evals/runne
 export {
   BUILTIN_SUITE,
   BUILTIN_SUITE_NAME,
+  BUILTIN_LONG_HORIZON_SUITE,
+  BUILTIN_LONG_HORIZON_SUITE_NAME,
   loadEvalSuite,
   filterCases,
 } from './evals/suites.js';

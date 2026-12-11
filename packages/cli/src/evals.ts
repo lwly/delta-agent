@@ -21,6 +21,7 @@ import { BudgetManager } from '@delta/core/budget';
 import { HookManager } from '@delta/core/hooks';
 import {
   BUILTIN_SUITE,
+  BUILTIN_LONG_HORIZON_SUITE,
   compareBaseline,
   filterCases,
   loadBaseline,
@@ -67,6 +68,7 @@ export async function evalsListCommand(opts: EvalsOptions): Promise<void> {
     return;
   }
   printSuite(BUILTIN_SUITE, '内置');
+  printSuite(BUILTIN_LONG_HORIZON_SUITE, '内置（--suite builtin-long-horizon）');
   const local = path.join(projectConfigDir(process.cwd()), FILES.evalsDir, 'suite.json');
   if (fs.existsSync(local)) {
     console.log(`\n发现项目套件：${local}（--suite 使用）`);
@@ -208,7 +210,6 @@ async function runSuiteForProvider(
   const service = new SessionService(opts.db);
   const project = service.ensureProject(cwd);
   const model = opts.model ?? process.env.DELTA_MODEL ?? defaultModelFor(provider.id);
-  const engineMode = normalizeMode(undefined);
   const permissionMode = resolvePermissionMode(Boolean(opts.yolo), opts.permission);
   const maxTurns = Number(opts.maxTurns) || 30;
   const promptAssembly = await assemblePrompt({
@@ -222,7 +223,8 @@ async function runSuiteForProvider(
   try {
     return await runEvalSuite(
       suite,
-      async (task) => {
+      async (task, evalCase) => {
+        const caseMode = normalizeMode(evalCase.mode);
         // 架构收口 T4 残留补齐：evals 每个用例都是一轮独立运行，先过 RunGateway；
         // 拒绝发生在建会话 / 预算 / 权限状态之前，保持拒绝零副作用口径。
         const gate = await authorizeCliRun({
@@ -239,7 +241,7 @@ async function runSuiteForProvider(
         const session = service.createSession(project.id, {
           title: `evals · ${task.slice(0, 36)}`,
           model,
-          mode: engineMode,
+          mode: caseMode,
         });
         const budget = new BudgetManager(
           opts.maxCost ? { maxCostUsd: Number(opts.maxCost) } : { maxCostUsd: 0.7 },
@@ -253,7 +255,7 @@ async function runSuiteForProvider(
             base: {
               sessionId: session.id,
               projectId: project.id,
-              mode: engineMode,
+              mode: caseMode,
               model,
               systemPrompt: promptAssembly.parts.staticText,
               systemPromptParts: {
@@ -284,7 +286,7 @@ async function runSuiteForProvider(
               tasks: service.tasks,
             },
             service,
-            engine: resolveEngine('react'),
+            engine: resolveEngine(caseMode, model),
           },
           task,
         );

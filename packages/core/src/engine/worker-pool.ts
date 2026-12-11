@@ -15,6 +15,11 @@ import { isReady, maxParallelism, skipDownstream } from './plan.js';
 /** 单节点执行重试上限（不含 Reviewer 打回的重规划） */
 export const EXEC_RETRY_CAP = 2;
 
+/** Web/服务层“暂停”与“停止”共用 AbortSignal；pause 以 reason 标记，Plan 可恢复。 */
+export function isPauseAbort(signal: AbortSignal): boolean {
+  return signal.aborted && signal.reason === 'pause';
+}
+
 /** TS 版 asyncio.Queue：push/requeue 唤醒挂起 worker。 */
 export class TaskQueue {
   private q: TaskNode[] = [];
@@ -140,13 +145,21 @@ export async function runPlanWithPool(
     queue.close();
   }
 
-  // 用户中止：未完成任务标 canceled
+  // 用户中止：停止取消未完成任务；暂停则回 queued，保留 active Plan 供断点续跑。
   if (ctx.signal.aborted) {
+    const pause = isPauseAbort(ctx.signal);
     for (const n of plan.nodes) {
       if (n.status === 'pending' || n.status === 'running') {
-        n.status = 'failed';
-        n.error = 'canceled by user';
-        ctx.tasks?.skip(ctx.sessionId, n.id, 'canceled by user');
+        if (pause) {
+          const wasRunning = n.status === 'running';
+          n.status = 'pending';
+          n.error = undefined;
+          if (wasRunning) ctx.tasks?.requeueRunning(ctx.sessionId, n.id);
+        } else {
+          n.status = 'failed';
+          n.error = 'canceled by user';
+          ctx.tasks?.skip(ctx.sessionId, n.id, 'canceled by user');
+        }
       }
     }
   }
@@ -229,17 +242,24 @@ export async function workerLoop(
     }
 
     if (result.canceled) {
-      node.status = 'failed';
-      node.error = result.error;
-      ctx.tasks?.fail(ctx.sessionId, node.id, node.retries, result.error ?? 'canceled');
+      const pause = isPauseAbort(ctx.signal);
+      if (pause) {
+        node.status = 'pending';
+        node.error = undefined;
+        ctx.tasks?.requeueRunning(ctx.sessionId, node.id);
+      } else {
+        node.status = 'failed';
+        node.error = result.error;
+        ctx.tasks?.fail(ctx.sessionId, node.id, node.retries, result.error ?? 'canceled');
+      }
       opts.onEvent({
         type: 'subtask_failed',
         nodeId: node.id,
-        error: result.error ?? 'canceled',
+        error: result.error ?? (pause ? 'paused' : 'canceled'),
         retries: node.retries,
       });
-      opts.onSettled(node);
-      return; // 中止：worker 退出
+      if (!pause) opts.onSettled(node);
+      return; // 中止/暂停：worker 退出；暂停不触发失败传播
     }
 
     node.retries++;

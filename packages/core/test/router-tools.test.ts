@@ -51,6 +51,12 @@ describe('调度工具：dispatcher 未装配', () => {
       expect(dispatchTaskTool.name).toBe('dispatch_task');
       expect(taskStatusTool.name).toBe('task_status');
       expect(dispatchTaskTool.description).toContain('派单不执行');
+    expect(dispatchTaskTool.description).toContain('multi-agent');
+    expect((dispatchTaskTool.schema.properties as Record<string, { enum?: string[] }>).mode?.enum).toEqual([
+      'react',
+      'plan-execute',
+      'multi-agent',
+    ]);
     } finally {
       await env.dispose();
     }
@@ -206,6 +212,27 @@ describe('parseDispatchArgs', () => {
       expect(ok.value.depends_on).toEqual(['wt-1']);
       expect(ok.value.acceptance).toBe('跑通');
     }
+  });
+
+  it('mode 校验：内置 Worker 支持三档；非法值与外部 executor 组合拒绝', () => {
+    const planned = parseDispatchArgs({ title: 't', goal: 'g', mode: 'plan-execute' });
+    expect(planned.ok).toBe(true);
+    if (planned.ok) expect(planned.value.mode).toBe('plan-execute');
+
+    const multi = parseDispatchArgs({ title: 't', goal: 'g', mode: 'multi-agent' });
+    expect(multi.ok).toBe(true);
+    if (multi.ok) expect(multi.value.mode).toBe('multi-agent');
+
+    expect(parseDispatchArgs({ title: 't', goal: 'g', mode: 'gang' }).ok).toBe(false);
+    const external = parseDispatchArgs({
+      title: 't',
+      goal: 'g',
+      executor: 'cli:codebuddy',
+      permission_mode: 'default',
+      mode: 'multi-agent',
+    });
+    expect(external.ok).toBe(false);
+    if (!external.ok) expect(external.error).toContain('仅内置 Worker');
   });
 });
 

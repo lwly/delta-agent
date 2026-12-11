@@ -6,7 +6,7 @@ import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import { SessionStore, SessionService } from '../src/index.js';
-import { currentSchemaVersion, migrate, hasColumn } from '../src/session/migrations.js';
+import { currentSchemaVersion, migrate, hasColumn, LATEST_SCHEMA_VERSION } from '../src/session/migrations.js';
 import { resolveBinding } from '../src/experts/session-binding.js';
 import type { ExpertRecord } from '../src/experts/types.js';
 
@@ -47,7 +47,7 @@ describe('v5 迁移', () => {
   it('空库 → user_version=5，sessions 含两新列与索引', async () => {
     const store = new SessionStore(await tmpDb());
     try {
-      expect(store.schemaVersion).toBe(7);
+      expect(store.schemaVersion).toBe(LATEST_SCHEMA_VERSION);
       expect(hasColumn(store.db, 'sessions', 'expert')).toBe(true);
       expect(hasColumn(store.db, 'sessions', 'expert_type')).toBe(true);
       const idx = store.db
@@ -85,7 +85,7 @@ describe('v5 迁移', () => {
 
     const store = new SessionStore(file);
     try {
-      expect(currentSchemaVersion(store.db)).toBe(7);
+      expect(currentSchemaVersion(store.db)).toBe(LATEST_SCHEMA_VERSION);
       expect(hasColumn(store.db, 'sessions', 'expert')).toBe(true);
       const idx = store.db
         .prepare("SELECT name FROM sqlite_master WHERE type='index' AND name='idx_sessions_expert'")
