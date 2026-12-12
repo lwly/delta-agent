@@ -63,7 +63,7 @@ describe('v3 迁移（F-31 usage 补 model/created_at）', () => {
     try {
       expect(svc.store.schemaVersion).toBe(LATEST_SCHEMA_VERSION);
       // F-37 起版本升到 4（v4 = worktree 绑定列；本组断言 v3 列仍齐备）
-      expect(LATEST_SCHEMA_VERSION).toBe(9);
+      expect(LATEST_SCHEMA_VERSION).toBeGreaterThanOrEqual(10);
       const cols = usageColumns(svc.store.db);
       expect(cols).toContain('model');
       expect(cols).toContain('created_at');

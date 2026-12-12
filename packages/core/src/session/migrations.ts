@@ -268,6 +268,13 @@ CREATE TABLE IF NOT EXISTS plan_runs (
 CREATE INDEX IF NOT EXISTS idx_plan_runs_session ON plan_runs(session_id, status, updated_at);
 `;
 
+/** v10：P2-7 审计整改——yolo 二次确认状态随会话持久化。
+ * 服务端可信通道（POST /api/sessions/:id/yolo-confirm）写入时间戳；
+ * 切离 yolo 即清除。进程重启后确认状态不再丢失。 */
+const MIGRATION_V10_YOLO_CONFIRMED = `
+ALTER TABLE sessions ADD COLUMN yolo_confirmed_at TEXT;
+`;
+
 export const MIGRATIONS: Migration[] = [
   { version: 1, name: 'baseline-core-tables', sql: MIGRATION_V1_BASELINE },
   { version: 2, name: 'f17-search-indexes', sql: MIGRATION_V2_F17_SEARCH },
@@ -313,6 +320,13 @@ export const MIGRATIONS: Migration[] = [
     skipIf: (db) => hasColumn(db, 'worker_tasks', 'mode'),
   },
   { version: 9, name: 'plan-runs-resumability', sql: MIGRATION_V9_PLAN_RUNS },
+  {
+    version: 10,
+    name: 'yolo-confirmed-persistence',
+    sql: MIGRATION_V10_YOLO_CONFIRMED,
+    // 列已存在 = 「user_version 被外部工具改小」后重放。跳过 ALTER，但仍推进版本号
+    skipIf: (db) => hasColumn(db, 'sessions', 'yolo_confirmed_at'),
+  },
 ];
 
 export const LATEST_SCHEMA_VERSION = MIGRATIONS[MIGRATIONS.length - 1]!.version;

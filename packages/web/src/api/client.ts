@@ -246,14 +246,17 @@ export const api = {
   pause: (sessionId: string) => request<{ ok: boolean }>('POST', `/api/sessions/${sessionId}/pause`),
   // 会话级权限模式（plan 只读 / default 询问确认 / yolo 全部放行）
   getPermission: (sessionId: string) =>
-    request<{ mode: 'plan' | 'default' | 'yolo' }>('GET', `/api/sessions/${sessionId}/permission`),
-  // yolo 档需 confirmed=true（服务端强制校验；客户端须先弹二次确认框）
-  setPermission: (sessionId: string, mode: 'plan' | 'default' | 'yolo', confirmed = false) =>
+    request<{ mode: 'plan' | 'default' | 'yolo'; yolo_confirmed?: boolean }>('GET', `/api/sessions/${sessionId}/permission`),
+  setPermission: (sessionId: string, mode: 'plan' | 'default' | 'yolo') =>
     request<{ ok: boolean; mode: 'plan' | 'default' | 'yolo' }>(
       'PATCH',
       `/api/sessions/${sessionId}/permission`,
-      confirmed ? { mode, confirmed: true } : { mode },
+      { mode },
     ),
+  // P2-7：yolo 二次确认专用可信通道——服务端生成时间戳并随会话持久化；
+  // 必须先登记再 PATCH mode=yolo，请求体 confirmed 标记已无效力
+  confirmYolo: (sessionId: string) =>
+    request<{ ok: boolean; confirmed_at: string }>('POST', `/api/sessions/${sessionId}/yolo-confirm`),
   // PASI-9：运行中的会话 id 列表（侧栏 ⏸/✕ 切换与删除门禁）；
   // projects = 有会话运行中的项目 id（旧服务端可能不返回，调用方需兼容 undefined）
   runningSessions: () => request<{ ids: string[]; projects?: string[] }>('GET', '/api/running-sessions'),

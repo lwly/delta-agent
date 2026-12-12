@@ -786,8 +786,8 @@ describe('架构收口 T4：hub.send 接入统一运行前门禁', () => {
     expect(captured.at(-1)?.sessionPermissionMode).toBe('yolo');
     expect(captured.at(-1)?.yoloConfirmed).toBe(false);
 
-    // 已确认：setPermissionMode 带 yoloConfirmed → send 透传 true
-    hub6.setPermissionMode(sessionId, 'yolo', { yoloConfirmed: true });
+    // 已确认：专用可信通道登记（服务端生成时间戳并持久化）→ send 透传 true
+    hub6.confirmYolo(sessionId);
     expect(hub6.isYoloConfirmed(sessionId)).toBe(true);
     await hub6.send(sessionId, 'yolo 已确认');
     expect(captured.at(-1)?.yoloConfirmed).toBe(true);
@@ -796,5 +796,28 @@ describe('架构收口 T4：hub.send 接入统一运行前门禁', () => {
     hub6.setPermissionMode(sessionId, 'default');
     expect(hub6.isYoloConfirmed(sessionId)).toBe(false);
     hub6.stopAll?.();
+  });
+
+  it('yolo 确认状态随会话持久化：进程重启（新建 Service/Hub）后仍有效', async () => {
+    service.store.confirmYolo(sessionId);
+    const at = service.store.yoloConfirmedAt(sessionId);
+    expect(at).not.toBeNull();
+
+    // 模拟进程重启：同一库文件新建 SessionService + SessionHub
+    const service2 = new SessionService(path.join(tmp, 'db.sqlite'));
+    const hub7 = new SessionHub({
+      service: service2,
+      registry: new ToolRegistry(),
+      resolveProvider: async () => provider,
+    } as SessionHubDeps);
+    expect(hub7.isYoloConfirmed(sessionId)).toBe(true);
+    expect(service2.store.yoloConfirmedAt(sessionId)).toBe(at);
+
+    // 重启后切离 yolo → 持久化确认同样被清除
+    hub7.setPermissionMode(sessionId, 'default');
+    expect(hub7.isYoloConfirmed(sessionId)).toBe(false);
+    expect(service2.store.yoloConfirmedAt(sessionId)).toBeNull();
+    hub7.stopAll?.();
+    service2.close();
   });
 });

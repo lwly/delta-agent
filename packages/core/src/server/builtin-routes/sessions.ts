@@ -166,7 +166,7 @@ export function appendSessionBuiltinRoutes(routeTable: RouteDef[], ctx: BuiltinH
       permission: 'read',
       description: '会话级权限模式读取',
       handler: async ({ res, params }) => {
-        return json(res, 200, { mode: hub.getPermissionMode(params.id!) });
+        return json(res, 200, { mode: hub.getPermissionMode(params.id!), yolo_confirmed: hub.isYoloConfirmed(params.id!) });
       },
     },
     {
@@ -186,13 +186,28 @@ export function appendSessionBuiltinRoutes(routeTable: RouteDef[], ctx: BuiltinH
         if (mode !== 'plan' && mode !== 'default' && mode !== 'yolo') {
           return err(res, 400, `非法权限模式：${mode}（可选 plan / default / yolo）`);
         }
-        // yolo 双重确认（架构收口 T4）：Web 侧先弹确认框，确认后带 confirmed=true；
-        // 未带确认标志的 yolo 请求直接 400，防止旁路绕过（send 时 gateway 也会拒）
-        if (mode === 'yolo' && body.confirmed !== true) {
-          return err(res, 400, 'yolo 模式需二次确认：客户端需弹出确认框并在用户确认后携带 confirmed=true 重试');
+        // yolo 双重确认（P2-7 审计整改）：确认状态必须已随会话持久化——
+        // 客户端先经专用可信通道 POST /api/sessions/:id/yolo-confirm 登记（服务端生成时间戳），
+        // 请求体里的 confirmed 标记不再具有任何效力；未登记的 yolo 请求直接 400，
+        // 防止旁路绕过（send 时 gateway 也会以持久化状态二次校验）
+        if (mode === 'yolo' && !hub.isYoloConfirmed(sessionId)) {
+          return err(res, 400, 'yolo 模式需二次确认：客户端需弹出确认框并在用户确认后 POST /api/sessions/:id/yolo-confirm 登记');
         }
-        hub.setPermissionMode(sessionId, mode, { yoloConfirmed: mode === 'yolo' });
+        hub.setPermissionMode(sessionId, mode);
         return json(res, 200, { ok: true, mode });
+      },
+    },
+    {
+      method: 'POST',
+      pattern: 'api/sessions/:id/yolo-confirm',
+      auth: 'token',
+      permission: 'write',
+      description: 'yolo 二次确认登记（服务端生成时间戳并随会话持久化，P2-7）',
+      handler: async ({ res, params }) => {
+        const sessionId = params.id!;
+        if (!service.getSession(sessionId)) return err(res, 404, 'session not found');
+        const confirmedAt = hub.confirmYolo(sessionId);
+        return json(res, 200, { ok: true, confirmed_at: confirmedAt });
       },
     },
     {

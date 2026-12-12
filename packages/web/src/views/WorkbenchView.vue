@@ -388,11 +388,12 @@ function onModeSwitch(mode: string) {
 }
 
 /** 会话级权限切换：plan 只读 / default 询问确认 / yolo 全部放行（影响该会话后续运行）。
- *  yolo 双重确认：先弹确认框，用户确认后才带 confirmed=true 落库；取消则回弹下拉框。 */
+ *  yolo 双重确认（P2-7）：未登记过确认的会话先弹确认框，确认后经专用端点登记（服务端持久化）；
+ *  已登记的会话（含进程重启后）直接切换免弹框；取消则回弹下拉框。 */
 const permSelectKey = ref(0);
-function onPermissionChange(mode: 'plan' | 'default' | 'yolo') {
+async function onPermissionChange(mode: 'plan' | 'default' | 'yolo') {
   if (mode === chat.permissionMode) return;
-  if (mode === 'yolo') {
+  if (mode === 'yolo' && !chat.yoloConfirmed) {
     const ok = window.confirm(
       '⚠️ 即将切换为「全部放行（yolo）」：写文件、执行命令等操作将不再逐次询问确认。\n\n确定继续吗？',
     );
@@ -400,8 +401,12 @@ function onPermissionChange(mode: 'plan' | 'default' | 'yolo') {
       permSelectKey.value++; // 强制下拉框按当前 store 值回弹
       return;
     }
+    if (!(await chat.confirmYolo())) {
+      permSelectKey.value++;
+      return;
+    }
   }
-  void chat.setPermissionMode(mode, { confirmed: mode === 'yolo' });
+  void chat.setPermissionMode(mode);
 }
 
 const modelOptions = computed(() => {

@@ -45,8 +45,8 @@ describe('v7 迁移：f58-router-worker', () => {
     try {
       const r = migrate(db);
       expect(r.applied).toContain(7);
-      expect(LATEST_SCHEMA_VERSION).toBe(9);
-      expect(db.pragma('user_version', { simple: true })).toBe(9);
+      expect(LATEST_SCHEMA_VERSION).toBeGreaterThanOrEqual(10);
+      expect(db.pragma('user_version', { simple: true })).toBe(LATEST_SCHEMA_VERSION);
 
       const kind = columnInfo(db, 'sessions', 'kind');
       expect(kind.type.toUpperCase()).toBe('TEXT');
@@ -170,7 +170,7 @@ describe('v8 迁移：worker_tasks.mode', () => {
       ).run();
 
       migrate(db);
-      expect(db.pragma('user_version', { simple: true })).toBe(9);
+      expect(db.pragma('user_version', { simple: true })).toBe(LATEST_SCHEMA_VERSION);
       expect(db.prepare('SELECT mode FROM worker_tasks WHERE id = ?').get('wt-old')).toEqual({ mode: 'react' });
 
       db.prepare(
@@ -207,7 +207,7 @@ describe('v9 迁移：plan_runs 长任务恢复', () => {
     const db = new Database(':memory:');
     try {
       migrate(db);
-      expect(db.pragma('user_version', { simple: true })).toBe(9);
+      expect(db.pragma('user_version', { simple: true })).toBe(LATEST_SCHEMA_VERSION);
       for (const col of ['id', 'session_id', 'mode', 'input', 'goal', 'status', 'plan_json', 'round', 'revision']) {
         columnInfo(db, 'plan_runs', col);
       }
@@ -228,7 +228,7 @@ describe('v9 迁移：plan_runs 长任务恢复', () => {
       ).run();
 
       migrate(db);
-      expect(db.pragma('user_version', { simple: true })).toBe(9);
+      expect(db.pragma('user_version', { simple: true })).toBe(LATEST_SCHEMA_VERSION);
       expect(db.prepare('SELECT mode FROM worker_tasks WHERE id = ?').get('wt-before-v9')).toEqual({ mode: 'multi-agent' });
 
       db.prepare(

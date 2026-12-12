@@ -250,14 +250,29 @@ describe('T8 对照表：sessions 组（22 端点）', () => {
     // PATCH → 200 {ok:true}（改名）
     expect((await call('PATCH', `/api/sessions/${sid}`, { title: 'T8 改名' })).json).toMatchObject({ ok: true });
 
-    // GET / PATCH permission（yolo 需二次确认：无 confirmed=true → 400，带后 → 200）
-    expect((await call('GET', `/api/sessions/${sid}/permission`)).json).toMatchObject({ mode: 'default' });
+    // GET / PATCH permission（P2-7：yolo 需先经 POST yolo-confirm 登记持久化确认；
+    // 请求体 confirmed 标记已无效力——即使携带、未登记也照样 400）
+    expect((await call('GET', `/api/sessions/${sid}/permission`)).json).toMatchObject({ mode: 'default', yolo_confirmed: false });
     const denied = await call('PATCH', `/api/sessions/${sid}/permission`, { mode: 'yolo' });
     expect(denied.status).toBe(400);
-    const perm = await call('PATCH', `/api/sessions/${sid}/permission`, { mode: 'yolo', confirmed: true });
+    const deniedLegacy = await call('PATCH', `/api/sessions/${sid}/permission`, { mode: 'yolo', confirmed: true });
+    expect(deniedLegacy.status).toBe(400);
+    // 专用可信通道登记（服务端生成时间戳）→ PATCH 放行
+    const confirm = await call('POST', `/api/sessions/${sid}/yolo-confirm`);
+    expect(confirm.status).toBe(200);
+    expect(typeof confirm.json.confirmed_at).toBe('string');
+    expect((await call('GET', `/api/sessions/${sid}/permission`)).json).toMatchObject({ yolo_confirmed: true });
+    const perm = await call('PATCH', `/api/sessions/${sid}/permission`, { mode: 'yolo' });
     expect(perm.status).toBe(200);
     expect(perm.json).toMatchObject({ ok: true, mode: 'yolo' });
     expect((await call('GET', `/api/sessions/${sid}/permission`)).json).toMatchObject({ mode: 'yolo' });
+    // 切离 yolo → 确认清除（重新进入需再次登记）
+    expect((await call('PATCH', `/api/sessions/${sid}/permission`, { mode: 'default' })).status).toBe(200);
+    expect((await call('GET', `/api/sessions/${sid}/permission`)).json).toMatchObject({ yolo_confirmed: false });
+    expect((await call('PATCH', `/api/sessions/${sid}/permission`, { mode: 'yolo' })).status).toBe(400);
+    // 恢复 yolo 供后续用例语义不变（无依赖则无害，防御性复位）
+    await call('POST', `/api/sessions/${sid}/yolo-confirm`);
+    await call('PATCH', `/api/sessions/${sid}/permission`, { mode: 'yolo' });
     expect((await call('PATCH', `/api/sessions/${sid}/permission`, { mode: 'bogus' })).status).toBe(400);
 
     // GET runs → 200 []；runs/:seq → 404

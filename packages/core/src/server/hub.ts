@@ -277,12 +277,6 @@ export class SessionHub {
   /** 会话级权限模式覆盖（未设置的会话回退 deps.permissionMode / default） */
   private readonly sessionPermissionModes = new Map<string, PermissionMode>();
   /**
-   * yolo 双重确认（架构收口 T4 口径）：仅当 Web 切 yolo 时通过二次确认
-   * （PATCH /permission 带 confirmed=true）才登记；send() 据此向 gateway
-   * 透传 yoloConfirmed。切离 yolo 即清除，进程重启随内存态一并失效。
-   */
-  private readonly yoloConfirmedSessions = new Set<string>();
-  /**
    * 方案 D：任务级预算账本（进程内，不新增 DB 表——与 QuotaStore 同一取舍）。
    * 与 QuotaStore 分工：QuotaStore 判跨任务的会话成本配额，这里只承接本次任务的续跑额度。
    */
@@ -381,17 +375,25 @@ export class SessionHub {
   }
 
   /** 设置会话级权限模式（仅影响该会话后续的运行，不影响进行中的一轮）。
-   *  yolo 档需 opts.yoloConfirmed === true（Web 二次确认通过后才登记，
-   *  send() 会将其透传给 RunGateway，否则每轮都被 permission_denied 拒绝）。 */
-  setPermissionMode(sessionId: string, mode: PermissionMode, opts?: { yoloConfirmed?: boolean }): void {
+   *  P2-7：yolo 确认状态持久化在 sessions.yolo_confirmed_at——本方法不再登记确认；
+   *  切入 yolo 前必须已经过 POST yolo-confirm（路由层强制校验），
+   *  切离 yolo（plan/default）即清除确认，重新进入需再次确认。 */
+  setPermissionMode(sessionId: string, mode: PermissionMode): void {
     this.sessionPermissionModes.set(sessionId, mode);
-    if (mode === 'yolo' && opts?.yoloConfirmed === true) this.yoloConfirmedSessions.add(sessionId);
-    else this.yoloConfirmedSessions.delete(sessionId);
+    if (mode !== 'yolo') this.deps.service.store.clearYoloConfirmed(sessionId);
+  }
+
+  /**
+   * yolo 二次确认登记（服务端可信通道，P2-7）：时间戳由服务端生成并随会话持久化，
+   * 进程重启不丢；客户端请求体里的 confirmed 标记不再具有任何效力。
+   */
+  confirmYolo(sessionId: string): string {
+    return this.deps.service.store.confirmYolo(sessionId);
   }
 
   /** 会话 yolo 是否已通过二次确认（send() → gateway yoloConfirmed 的唯一来源）。 */
   isYoloConfirmed(sessionId: string): boolean {
-    return this.yoloConfirmedSessions.has(sessionId);
+    return this.deps.service.store.yoloConfirmedAt(sessionId) !== null;
   }
 
   /** F-39：按项目根缓存的专家库（指纹缓存内建，进程内复用） */
@@ -728,7 +730,7 @@ export class SessionHub {
         projectId: session.project_id,
         model: session.model || null,
         sessionPermissionMode: this.getPermissionMode(sessionId),
-        // yolo 双重确认：Web 切 yolo 时的二次确认结果（PATCH confirmed=true 登记）
+        // yolo 双重确认（P2-7）：持久化确认状态（POST yolo-confirm 登记，服务端时间戳）
         yoloConfirmed: this.isYoloConfirmed(sessionId),
       });
       if (!gate.ok) {

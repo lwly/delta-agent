@@ -151,6 +151,29 @@ export class SessionStore {
     return this.getSession(row.id)!;
   }
 
+  /**
+   * P2-7：yolo 二次确认持久化。仅由服务端可信通道（POST /api/sessions/:id/yolo-confirm）
+   * 写入服务端生成的时间戳；不再信任客户端请求体里的 confirmed 标记。
+   * 切离 yolo（含切回 default/plan）即清除——重新进入需再次确认；
+   * 进程重启确认状态保留（审计明确要求随会话持久化）。
+   */
+  confirmYolo(id: string): string {
+    const at = new Date().toISOString();
+    this.db.prepare('UPDATE sessions SET yolo_confirmed_at = ? WHERE id = ?').run(at, id);
+    return at;
+  }
+
+  clearYoloConfirmed(id: string): void {
+    this.db.prepare('UPDATE sessions SET yolo_confirmed_at = NULL WHERE id = ?').run(id);
+  }
+
+  yoloConfirmedAt(id: string): string | null {
+    const row = this.db.prepare('SELECT yolo_confirmed_at FROM sessions WHERE id = ?').get(id) as
+      | { yolo_confirmed_at: string | null }
+      | undefined;
+    return row?.yolo_confirmed_at ?? null;
+  }
+
   getSession(id: string): SessionRow | undefined {
     return this.db
       .prepare(`SELECT ${sessionColumns()} FROM sessions WHERE id = ? AND deleted_at IS NULL`)
