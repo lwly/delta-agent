@@ -1,7 +1,7 @@
 /**
- * F-22 定时任务 —— 调度存储单测：
- * CRUD、name 唯一、nextRunAt 预计算/重算、原子写、坏 JSON 拒写与降级读、
- * 非法条目跳过、运行历史截断 20 条。
+ * F-22 定时任务 —— 调度存储单测（P1 整改后：SQLite 存储）：
+ * CRUD、name 唯一、nextRunAt 预计算/重算、坏 legacy JSON 拒写与降级读、
+ * 非法条目跳过、运行历史截断 20 条、legacy cron.json 自动迁移、原子 CAS 抢锁。
  */
 import { describe, expect, it } from 'vitest';
 import * as fs from 'node:fs';
@@ -139,8 +139,13 @@ describe('F-22 cron 存储健壮性', () => {
     expect(r.corrupt).toBe(false);
     expect(r.warnings).toHaveLength(2); // junk 与 {nope:1} 各一条
 
-    fs.writeFileSync(file, JSON.stringify({ version: 1 }), 'utf8');
-    expect(loadCronJobs(home).jobs).toEqual([]);
+    // jobs 缺数组视为空清单（独立 home：迁移完成后 cron.json 已改名 .migrated，
+    // 重写它不会再影响库内容——SQLite 语义下「重铺文件」不等于「重铺存储」）
+    const home2 = tmpHome();
+    const file2 = userCronConfigPath(home2);
+    fs.mkdirSync(path.dirname(file2), { recursive: true });
+    fs.writeFileSync(file2, JSON.stringify({ version: 1 }), 'utf8');
+    expect(loadCronJobs(home2).jobs).toEqual([]);
   });
 
   it('运行历史截断：超过 20 条滚动淘汰最旧', () => {
@@ -231,30 +236,39 @@ describe('F-22b 有效期与权限字段', () => {
     const disk = loadCronJobs(home).jobs[0]!;
     expect(disk.permission).toBeUndefined();
     expect(disk.validUntil).toBeUndefined();
-    // 旧文件（无新字段）= 长期有效 + default，读写不丢原有字段
-    const file = userCronConfigPath(home);
-    const legacy = JSON.parse(fs.readFileSync(file, 'utf8')) as { jobs: Array<Record<string, unknown>> };
-    legacy.jobs[0] = {
-      id: 'legacy-1',
-      name: 'legacy',
-      cron: '* * * * *',
-      prompt: 'p',
-      cwd: '/tmp',
-      enabled: true,
-      maxCostUsd: 0.5,
-      createdAt: 't',
-      updatedAt: 't',
-      nextRunAt: '2026-01-01T00:00:00.000Z',
-      runs: [],
-    };
-    fs.writeFileSync(file, JSON.stringify(legacy), 'utf8');
-    const reloaded = loadCronJobs(home).jobs.find((j) => j.name === 'legacy')!;
+    // legacy cron.json（无新字段）= 长期有效 + default：独立 home 写 legacy 文件走真实迁移路径，
+    // 迁移后读写不丢原有字段
+    const homeL = tmpHome();
+    const fileL = userCronConfigPath(homeL);
+    fs.writeFileSync(
+      fileL,
+      JSON.stringify({
+        version: 1,
+        jobs: [
+          {
+            id: 'legacy-1',
+            name: 'legacy',
+            cron: '* * * * *',
+            prompt: 'p',
+            cwd: '/tmp',
+            enabled: true,
+            maxCostUsd: 0.5,
+            createdAt: 't',
+            updatedAt: 't',
+            nextRunAt: '2026-01-01T00:00:00.000Z',
+            runs: [],
+          },
+        ],
+      }),
+      'utf8',
+    );
+    const reloaded = loadCronJobs(homeL).jobs.find((j) => j.name === 'legacy')!;
     expect(reloaded.permission).toBeUndefined();
     expect(reloaded.validFrom).toBeUndefined();
     expect(reloaded.validUntil).toBeUndefined();
     expect(reloaded.maxCostUsd).toBe(0.5);
     expect(reloaded.nextRunAt).toBe('2026-01-01T00:00:00.000Z');
-    const saved = updateCronJob('legacy', { enabled: false }, home);
+    const saved = updateCronJob('legacy', { enabled: false }, homeL);
     expect(saved.maxCostUsd).toBe(0.5);
   });
 
@@ -395,18 +409,14 @@ describe('架构收口 T6：projectId 惰性回填与编辑落盘', () => {
     const home = tmpHome();
     const job = addJobAtRoot(home, 'backfill');
     expect(job.projectId).toBeUndefined(); // addCronJob 不回填（写入即所见）
-    // 磁盘无 projectId（JSON 里没有该键）
-    const diskRaw = JSON.parse(fs.readFileSync(userCronConfigPath(home), 'utf8')) as { jobs: Array<Record<string, unknown>> };
-    expect('projectId' in diskRaw.jobs[0]!).toBe(false);
+    // 库存无 projectId（不带 roots 直读即磁盘真相——SQLite 语义下没有可旁路的 raw 文件）
+    expect(loadCronJobs(home).jobs[0]!.projectId).toBeUndefined();
 
     const { jobs, warnings } = loadCronJobs(home, { projectRoots: [{ id: 'p-a', root: ROOT }] });
     expect(warnings).toHaveLength(0);
     expect(jobs[0]!.projectId).toBe('p-a'); // 内存回填
-    // 磁盘仍未写（惰性）
-    const diskRaw2 = JSON.parse(fs.readFileSync(userCronConfigPath(home), 'utf8')) as { jobs: Array<Record<string, unknown>> };
-    expect('projectId' in diskRaw2.jobs[0]!).toBe(false);
-    // version 保持 1（零迁移承诺）
-    expect(diskRaw2.version).toBe(1);
+    // 库仍未写（惰性）：不带 roots 再读依旧无 projectId
+    expect(loadCronJobs(home).jobs[0]!.projectId).toBeUndefined();
   });
 
   it('不传 projectRoots 不回填；cwd 不匹配的根不误归属', () => {
@@ -440,5 +450,77 @@ describe('架构收口 T6：projectId 惰性回填与编辑落盘', () => {
     const cleared = updateCronJob('pinned', { projectId: null }, home);
     expect(cleared.projectId).toBeUndefined();
     expect(loadCronJobs(home).jobs[0]!.projectId).toBeUndefined();
+  });
+});
+
+describe('P1 整改：legacy cron.json → cron.db 自动迁移', () => {
+  function writeLegacy(home: string, jobs: unknown[]): void {
+    const file = userCronConfigPath(home);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify({ version: 1, jobs }), 'utf8');
+  }
+  const legacyJob = (id: string, name: string): Record<string, unknown> => ({
+    id,
+    name,
+    cron: '30 8 * * *',
+    prompt: 'p',
+    cwd: '/tmp',
+    enabled: true,
+    createdAt: 't',
+    updatedAt: 't',
+    nextRunAt: '2026-01-01T00:00:00.000Z',
+    lastRun: { trigger: 'schedule', startedAt: 's', finishedAt: 'f', durationMs: 1, status: 'completed', exitCode: 0 },
+    runs: [{ trigger: 'schedule', startedAt: 's', finishedAt: 'f', durationMs: 1, status: 'completed', exitCode: 0 }],
+  });
+
+  it('首次打开自动迁移：任务/运行历史/lastRun 完整入库，原文件改名 .migrated', () => {
+    const home = tmpHome();
+    writeLegacy(home, [legacyJob('j1', 'mig')]);
+    const r = loadCronJobs(home);
+    expect(r.jobs).toHaveLength(1);
+    expect(r.jobs[0]!.name).toBe('mig');
+    expect(r.jobs[0]!.runs).toHaveLength(1);
+    expect(r.jobs[0]!.lastRun?.status).toBe('completed');
+    // 原文件已改名，二次加载不重复迁移（INSERT OR IGNORE 幂等）
+    expect(fs.existsSync(userCronConfigPath(home))).toBe(false);
+    expect(fs.existsSync(`${userCronConfigPath(home)}.migrated`)).toBe(true);
+    expect(loadCronJobs(home).jobs).toHaveLength(1);
+  });
+
+  it('迁移幂等：cron.json 与库中已有同 id 任务时不覆盖库内新版本', () => {
+    const home = tmpHome();
+    writeLegacy(home, [legacyJob('j1', 'mig')]);
+    loadCronJobs(home); // 触发迁移
+    // 库内演进（改名），再人为放回一份旧 cron.json（如降级版本写过）
+    updateCronJob('mig', { prompt: 'new-prompt' }, home);
+    writeLegacy(home, [legacyJob('j1', 'mig')]);
+    const r = loadCronJobs(home);
+    expect(r.jobs).toHaveLength(1);
+    expect(r.jobs[0]!.prompt).toBe('new-prompt'); // INSERT OR IGNORE：库内优先
+  });
+
+  it('坏 legacy JSON：不迁移、corrupt=true、写拒绝；修复后可正常迁移', () => {
+    const home = tmpHome();
+    const file = userCronConfigPath(home);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, '{ broken', 'utf8');
+    expect(loadCronJobs(home).corrupt).toBe(true);
+    expect(() => addCronJob({ name: 'x', cron: '* * * * *', prompt: 'p', cwd: '/tmp' }, home)).toThrow(/无法解析/);
+    // 修复后能正常走迁移路径
+    writeLegacy(home, [legacyJob('j1', 'fixed')]);
+    const r = loadCronJobs(home);
+    expect(r.corrupt).toBe(false);
+    expect(r.jobs.map((j) => j.name)).toContain('fixed');
+  });
+
+  it('原子 CAS：并发语义序列——先 acquire 成功后，二次 acquire（不同 token）必失败', () => {
+    const home = tmpHome();
+    const job = addSample(home, 'cas-atomic');
+    expect(acquireCronLock(job.id, `p1:${Date.now()}:aaa`, home)).toBe(true);
+    // 锁未过期时第二个进程（不同 token）抢锁失败——SQLite 单 UPDATE 原子守卫
+    expect(acquireCronLock(job.id, `p2:${Date.now()}:bbb`, home)).toBe(false);
+    // 释放后可再抢
+    releaseCronLock(job.id, loadCronJobs(home).jobs[0]!.runningSince!, home);
+    expect(acquireCronLock(job.id, `p3:${Date.now()}:ccc`, home)).toBe(true);
   });
 });

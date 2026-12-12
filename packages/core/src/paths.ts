@@ -51,8 +51,10 @@ export const FILES = {
   sandbox: 'sandbox.json',
   /** Hook 配置 */
   hooks: 'hooks.json',
-  /** cron 任务清单 */
+  /** cron 任务清单（legacy JSON，P1 审计整改起迁移进 cron.db 后仅作迁移源） */
   cron: 'cron.json',
+  /** cron SQLite 存储（P1 审计整改：原子抢锁 / 事务化读写） */
+  cronDb: 'cron.db',
   /** Skill Hub 源配置（旧版，F-52 起市场源配置迁移至 registry.json，读取时兼容） */
   skillHub: 'skill-hub.json',
   /** F-52 市场订阅源配置（skills/mcp 统一） */

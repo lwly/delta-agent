@@ -35,7 +35,7 @@ export function createCronService(
           });
           cronSchedulerActive = true;
           opts.log(
-            '✔ cron 调度器已随 serve 托管（tick 30s，配置 ~/.delta/cron.json；可用 --cron-scheduler off 关闭）',
+            '✔ cron 调度器已随 serve 托管（tick 30s，存储 ~/.delta/cron.db；可用 --cron-scheduler off 关闭）',
           );
         }
       } else {
