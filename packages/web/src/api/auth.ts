@@ -11,7 +11,8 @@
  *
  *  token 供给：
  *  - fetch 请求 → `x-delta-auth` 请求头（client.ts request()）
- *  - EventSource / 下载链接 → `?auth=` 查询参数（EventSource 无法自定义请求头）
+ *  - EventSource / 下载链接 / WS → `delta_auth` HttpOnly cookie（P3 审计整改：
+ *    serve 在 index.html 与首个鉴权 API 响应处下发；同源自动携带，token 不进 URL）
  *
  * 注意优先级顺序的正确性：serve 重启会换新 token，旧 sessionStorage 值必须让位于
  * 新鲜的 query/注入值，否则用户打开新 URL 仍拿旧 token 恒 401。
@@ -69,7 +70,3 @@ export function authHeaders(): Record<string, string> {
   return token ? { 'x-delta-auth': token } : {};
 }
 
-/** EventSource / 下载链接用：鉴权查询串（未配置 token 时空串） */
-export function authQuery(): string {
-  return token ? `?auth=${encodeURIComponent(token)}` : '';
-}

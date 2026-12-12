@@ -175,6 +175,33 @@ describe('authToken 鉴权（serve 默认开启）', () => {
     expect(r.status).toBe(401);
   });
 
+  it('P3：首个鉴权 API 响应下发 HttpOnly cookie，后续仅凭 cookie 放行', async () => {
+    await start({ authToken: 'tok-abc' });
+    // 首次经 header 鉴权 → 响应携带 Set-Cookie（HttpOnly + SameSite=Strict）
+    const first = await fetch(`${base}/api/projects`, { headers: { 'x-delta-auth': 'tok-abc' } });
+    expect(first.status).toBe(200);
+    const setCookie = first.headers.get('set-cookie') ?? '';
+    expect(setCookie).toContain('delta_auth=tok-abc');
+    expect(setCookie).toContain('HttpOnly');
+    expect(setCookie).toContain('SameSite=Strict');
+    // 后续请求不带 header/query、仅带 cookie → 放行
+    const second = await fetch(`${base}/api/projects`, { headers: { cookie: 'delta_auth=tok-abc' } });
+    expect(second.status).toBe(200);
+    // 错误 cookie → 401
+    const wrong = await fetch(`${base}/api/projects`, { headers: { cookie: 'delta_auth=tok-wrong' } });
+    expect(wrong.status).toBe(401);
+  });
+
+  it('P3：index.html 响应同时下发 cookie（SSE bootstrap 次序无关）', async () => {
+    const webDist = path.join(tmp, 'web');
+    await fs.mkdir(webDist);
+    await fs.writeFile(path.join(webDist, 'index.html'), '<!DOCTYPE html><html><head></head><body>x</body></html>');
+    await start({ webDistDir: webDist, authToken: 'tok-idx' });
+    const r = await fetch(`${base}/`);
+    expect(r.status).toBe(200);
+    expect(r.headers.get('set-cookie') ?? '').toContain('delta_auth=tok-idx');
+  });
+
   it('index.html 注入 window.__DELTA_AUTH__（裸 URL 打开即可用）', async () => {
     const webDist = path.join(tmp, 'web');
     await fs.mkdir(webDist);

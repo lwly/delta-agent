@@ -156,8 +156,9 @@ export interface ServeOptions {
   externalModelsProbe?: typeof resolveAgentModels;
   /**
    * 本地 server 鉴权 token（桌面宿主用；CLI serve 缺省不鉴权保持现状）。
-   * 配置后所有请求（/api 与静态资源）必须携带 `x-delta-auth` 请求头
-   * 或 `?auth=` 查询参数，值恒等才放行，否则 401。
+   * 配置后所有请求（/api 与静态资源）必须携带 `x-delta-auth` 请求头、
+   * `?auth=` 查询参数或 `delta_auth` cookie（P3：HttpOnly; SameSite=Strict，
+   * 首次校验通过/index.html 响应下发），值恒等才放行，否则 401。
    * 恒定时间比较防时序侧信道。
    */
   authToken?: string;
@@ -168,6 +169,19 @@ export interface ServeOptions {
    * 超限拒绝 413（P0 审计整改：无上限时大请求可撑爆内存造成 DoS）。
    */
   maxBodyBytes?: number;
+}
+
+/** 鉴权 cookie 名（P3 审计整改：HttpOnly; SameSite=Strict，替代 URL query 携带 token） */
+const AUTH_COOKIE = 'delta_auth';
+
+/** 从请求 Cookie 头解析鉴权 token（无则空串） */
+function parseAuthCookie(req: http.IncomingMessage): string {
+  const raw = req.headers.cookie ?? '';
+  for (const part of raw.split(';')) {
+    const eq = part.indexOf('=');
+    if (eq > 0 && part.slice(0, eq).trim() === AUTH_COOKIE) return part.slice(eq + 1).trim();
+  }
+  return '';
 }
 
 /** authToken 恒定时间比较（防时序侧信道；长度差异直接拒绝） */
@@ -295,11 +309,23 @@ export function createWebServer(opts: ServeOptions): http.Server {
     // 只拦 /api/*：静态资源无敏感数据且不带凭据（BrowserWindow 资产请求无法附带 query/header），
     // 敏感面（会话/项目/配置数据）全部在 /api 下。
     if (opts.authToken !== undefined && parts[0] === 'api') {
-      const got = req.headers['x-delta-auth'] ?? url.searchParams.get('auth') ?? '';
+      const cookieToken = parseAuthCookie(req);
+      const got = req.headers['x-delta-auth'] ?? url.searchParams.get('auth') ?? cookieToken;
       if (typeof got !== 'string' || !tokenMatches(opts.authToken, got)) {
         json(res, 401, { error: 'unauthorized' });
         return;
       }
+      // P3 审计整改：校验通过且客户端尚无有效 cookie 时下发（HttpOnly + SameSite=Strict），
+      // 后续 SSE/下载/WS 等无法自定义请求头的通道一律走 cookie，token 不再出现在 URL 中
+      if (!tokenMatches(opts.authToken, cookieToken)) {
+        res.setHeader('Set-Cookie', `${AUTH_COOKIE}=${opts.authToken}; HttpOnly; SameSite=Strict; Path=/`);
+      }
+    }
+
+    // index.html 是唯一的 HTML 入口：在此下发 cookie 保证 bootstrap 次序无关
+    // （SSE 可能在首个 fetch 响应落地前连接）
+    if (opts.authToken !== undefined && method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
+      res.setHeader('Set-Cookie', `${AUTH_COOKIE}=${opts.authToken}; HttpOnly; SameSite=Strict; Path=/`);
     }
 
     try {
@@ -351,7 +377,7 @@ export function createWebServer(opts: ServeOptions): http.Server {
       return;
     }
     if (opts.authToken !== undefined) {
-      const got = url.searchParams.get('auth') ?? '';
+      const got = url.searchParams.get('auth') ?? parseAuthCookie(req);
       if (typeof got !== 'string' || !tokenMatches(opts.authToken, got)) {
         socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
         socket.destroy();

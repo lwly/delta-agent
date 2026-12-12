@@ -3,7 +3,7 @@
  * 同源部署（serve 内嵌托管）+ dev 代理，均走相对路径。
  * 桌面宿主鉴权：token 由 api/auth.ts 承载（fetch 头 + 下载链接 query）。
  */
-import { authHeaders, authQuery } from './auth';
+import { authHeaders } from './auth';
 import type {
   BackgroundTaskStatus, BackgroundTaskView, BranchInfo, BranchSwitchResult,
   BrowseEntry, BrowseScope, BrowseTreeResponse, BudgetSetting,
@@ -116,11 +116,10 @@ async function request<T>(method: string, p: string, body?: unknown): Promise<T>
  * 必须经此函数（或 request()）发起请求。
  * token 为空（CLI serve / 浏览器形态）时原样透传 headers，不附加任何凭据。
  */
-/** F-47：终端 WebSocket URL（桌面宿主鉴权走 query 参数，浏览器 WS 无法附带自定义 header） */
+/** F-47：终端 WebSocket URL（鉴权走 HttpOnly cookie，P3 整改——同源 WS 握手自动携带） */
 export function terminalWsUrl(terminalId: string): string {
   const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const auth = authQuery();
-  return `${proto}//${location.host}/ws/terminal?tid=${encodeURIComponent(terminalId)}${auth ? '&' + auth.slice(1) : ''}`;
+  return `${proto}//${location.host}/ws/terminal?tid=${encodeURIComponent(terminalId)}`;
 }
 
 export async function apiFetch(input: string, init: RequestInit = {}): Promise<Response> {
@@ -210,7 +209,7 @@ export const api = {
     request<{ ok: boolean; name: string; dir: string }>('POST', '/api/experts/create', form),
   importExpert: (b64: string, layer: 'user' | 'project' = 'user', force = false) =>
     request<{ ok: boolean; name: string; warnings: string[] }>('POST', '/api/experts/import', { b64, layer, force }),
-  exportExpertUrl: (name: string) => `/api/experts/${encodeURIComponent(name)}/export${authQuery()}`,
+  exportExpertUrl: (name: string) => `/api/experts/${encodeURIComponent(name)}/export`,
   getSession: (id: string) => request<{ session: SessionRow; messages: ChatMessage[] }>('GET', `/api/sessions/${id}`),
   // F-53：仅会话元信息（不带 messages；首屏历史走 getSessionMessages 游标分页，AC-53-3）
   getSessionMeta: (id: string) => request<{ session: SessionRow }>('GET', `/api/sessions/${id}/meta`),

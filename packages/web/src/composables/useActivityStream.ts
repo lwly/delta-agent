@@ -10,7 +10,6 @@
  *    （EventSource 自动重连，无需手动重建）；
  *  - 无 EventSource 环境（旧浏览器 / 测试 node）静默不连接。
  */
-import { authQuery } from '../api/auth';
 
 export interface ActivityStreamHandle {
   /** 释放本消费者（引用计数归零才真正关闭连接） */
@@ -30,8 +29,8 @@ const streams = new Map<string, StreamEntry>();
 function openStream(projectId: string): StreamEntry {
   let entry = streams.get(projectId);
   if (entry) return entry;
-  // desktop 宿主带 authToken：经 authQuery() 追加鉴权查询串（未配置 token 时空串）
-  const es = new EventSource(`/api/projects/${projectId}/activity/stream${authQuery()}`);
+  // 鉴权走 HttpOnly cookie（P3 整改；serve 下发，同源自动携带）
+  const es = new EventSource(`/api/projects/${projectId}/activity/stream`);
   entry = { es, consumers: 0, onActivity: new Set(), onConnectionChange: new Set() };
   streams.set(projectId, entry);
   es.onmessage = (msg) => {

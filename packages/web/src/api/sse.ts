@@ -3,10 +3,11 @@
  * 原生 EventSource 断线自动重连；组件卸载时 close()。
  */
 import type { HubEvent, LogEntryView } from './client';
-import { authQuery } from './auth';
 
 export function subscribeSession(sessionId: string, onEvent: (ev: HubEvent) => void): () => void {
-  const es = new EventSource(`/api/sessions/${sessionId}/events${authQuery()}`);
+  // P3 审计整改：鉴权改走 HttpOnly cookie（serve 在 index.html / 首个 API 响应下发），
+  // token 不再出现在 URL（EventSource 无法自定义请求头，此前只能挂 query 进历史/日志）
+  const es = new EventSource(`/api/sessions/${sessionId}/events`);
   es.onmessage = (msg) => {
     try {
       onEvent(JSON.parse(msg.data) as HubEvent);
@@ -22,9 +23,6 @@ export function subscribeSession(sessionId: string, onEvent: (ev: HubEvent) => v
 export function subscribeLogs(onEntry: (e: LogEntryView) => void, opts?: { projectId?: string }): () => void {
   const params = new URLSearchParams();
   if (opts?.projectId) params.set('project_id', opts.projectId);
-  // authQuery 返回 '?auth=…'（未配置 token 时空串）：并成单个查询串避免出现两个 '?'
-  const auth = authQuery();
-  if (auth) for (const [k, v] of new URLSearchParams(auth.slice(1))) params.set(k, v);
   const qs = params.toString();
   const es = new EventSource(`/api/logs/stream${qs ? `?${qs}` : ''}`);
   es.onmessage = (msg) => {
