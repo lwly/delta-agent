@@ -89,7 +89,6 @@ export interface ServeOptions {
   service: SessionService;
   hub: SessionHub;
   port?: number;
-  host?: string;
   /** Vue 构建产物目录（存在则托管，SPA fallback index.html） */
   webDistDir?: string;
   /** 设置中心：Provider 管理（F-04a） */
