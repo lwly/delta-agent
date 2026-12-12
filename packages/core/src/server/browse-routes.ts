@@ -38,6 +38,11 @@ export interface BrowseRouteInput {
   /** url.pathname.split('/').filter(Boolean) */
   parts: string[];
   url: URL;
+  /**
+   * P0 安全加固：createWebServer 的加固版 readBody（大小上限 + content-type 强制 + 400/413/415）。
+   * 经 HTTP 入口进入时必传；缺省回落本文件内部拷贝（仅单测直调路径）。
+   */
+  readBody?: () => Promise<Record<string, unknown>>;
   req: http.IncomingMessage;
   service: SessionService;
   browseDeps?: BrowseDeps;
@@ -188,7 +193,7 @@ export async function handleBrowseRoute(input: BrowseRouteInput): Promise<Browse
     // POST …/browse/reveal  body { path?: string }（省略 = 根）
     case 'reveal': {
       if (method !== 'POST') return null;
-      const body = await readBody(req);
+      const body = input.readBody ? await input.readBody() : await readBody(req);
       const rel = body.path === undefined || body.path === null ? '' : String(body.path);
       const resolved = await resolveInRoot(root, rel);
       if (!resolved.ok) return failureOutcome(resolved);

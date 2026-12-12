@@ -4,6 +4,7 @@
 import type { Command } from 'commander';
 import * as path from 'node:path';
 import * as fs from 'node:fs';
+import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { createServeRuntime } from '@delta/host';
 import {
@@ -654,6 +655,10 @@ program
     // 组装编排已下移 core（createServeRuntime，桌面宿主共用同一工厂）；
     // CLI 形态差异：注册 cwd 为默认项目 + spawn cron 执行器（nodePath = process.execPath 由 core 内部缺省）
     const cronSchedulerMode = opts.cronScheduler === 'off' ? 'off' : 'auto';
+    // P0 安全加固（审计整改）：serve 默认生成随机鉴权 token（Jupyter 模式）。
+    // token 同时注入 index.html（window.__DELTA_AUTH__），裸 URL 打开也能用；
+    // 带 token 的 URL 用于 vite dev 等跨端口开发形态（前端捕获后存 sessionStorage）。
+    const authToken = randomBytes(24).toString('hex');
     const runtime = await createServeRuntime({
       port,
       dbPath: opts.db,
@@ -662,6 +667,7 @@ program
       registerProject: true,
       cronExecutor: createSpawnExecutor(),
       cronScheduler: cronSchedulerMode,
+      authToken,
       notify: createDesktopNotifier({ projectRoot: process.cwd() }),
       plugins: {
         userDir: path.join(userConfigDir(), FILES.pluginsDir),
@@ -669,7 +675,7 @@ program
         trustFile: path.join(userConfigDir(), FILES.pluginTrust),
       },
     });
-    console.log(`✔ delta Web 控制台已启动：http://127.0.0.1:${runtime.port}`);
+    console.log(`✔ delta Web 控制台已启动：http://127.0.0.1:${runtime.port}/?auth=${authToken}`);
     console.log(webDist ? `静态资源：${webDist}` : '（未发现 Vue 构建产物，仅提供 /api；先构建 packages/web）');
     console.log('Ctrl+C 退出');
     const shutdown = () => {
