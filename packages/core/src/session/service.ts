@@ -3,7 +3,8 @@ import * as path from 'node:path';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import { FILES, userConfigDir } from '../paths.js';
-import type { ChatMessage, LLMProvider } from '@delta/shared';
+import type { ChatMessage, LLMProvider, RunSummary, RunTimeline } from '@delta/shared';
+export type { RunSummary, RunTimeline } from '@delta/shared';
 import { SessionStore, type ProjectRow, type SessionKind, type SessionRow, type TrashItem } from './store.js';
 import { TaskStore } from './tasks.js';
 import { PlanRunStore } from './plan-runs.js';
@@ -519,35 +520,6 @@ export type ProviderId = 'anthropic' | 'openai' | 'deepseek' | 'qwen';
 
 // ── F-18 会话回放类型 ─────────────────────────────────────────────────────
 
-export interface RunSummary {
-  /** 第几次任务（从 0 开始） */
-  index: number;
-  startedAt: string;
-  endedAt: string;
-  /** 用户输入预览（前 80 字） */
-  userPreview: string;
-  messages: number;
-  toolCalls: number;
-  /** F-46：该 run 首条 user 消息在全量消息数组中的下标（回放页「从此重跑」分叉入口用） */
-  afterIndex: number;
-}
-
-export interface RunTimeline {
-  index: number;
-  startedAt: string;
-  endedAt: string;
-  steps: Array<
-    | { type: 'user'; at: string; text: string }
-    | { type: 'assistant'; at: string; text: string }
-    | {
-        type: 'tool_call';
-        at: string;
-        name: string;
-        argsJson: string;
-        result?: { ok: boolean; content: string; at: string };
-      }
-  >;
-}
 
 /** env var holding the API key for each provider */
 const PROVIDER_ENV: Record<Exclude<ProviderId, 'anthropic'>, { key: string; base?: string }> = {

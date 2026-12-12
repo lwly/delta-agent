@@ -58,6 +58,8 @@ export interface ChatMessage {
   contentTruncated?: boolean;
   /** F-53：摘要化前的完整内容长度（字符；摘要化标记的展示口径） */
   contentLength?: number;
+  /** 服务端落库序号（仅消息分页端点下发；SSE 实时消息无此字段） */
+  seq?: number;
 }
 
 export interface Usage {
@@ -315,3 +317,6 @@ export class AgentError extends Error {
     this.name = 'AgentError';
   }
 }
+
+// ── HTTP/SSE 协议 DTO（P2-4 收口；见 protocol.ts 头注）──────────────────
+export * from './protocol.js';

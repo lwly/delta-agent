@@ -194,6 +194,8 @@ export function pairToolCards(
 
 /** 回放时间线工具步骤的最小形状（RunStep 的 tool_call 子集；非工具步骤 name 缺省被过滤） */
 export interface TimelineToolStep {
+  /** 异构时间线步骤（user/assistant/tool_call）判别位；仅作弱类型重叠锚点，函数内不读 */
+  type?: string;
   name?: string;
   argsJson?: string;
   result?: { ok: boolean; content: string } | null;

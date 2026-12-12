@@ -29,3 +29,4 @@ release-*/
 # F-45 Playwright 失败工件（CI 归档用，不入库）
 e2e/test-results/
 e2e/playwright-report/
+.tmp-vitest/

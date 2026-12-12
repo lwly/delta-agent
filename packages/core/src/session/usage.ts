@@ -10,8 +10,9 @@
  * 时间：created_at 一律 ISO 8601 UTC；today 边界按本地时区 0 点计算后转 ISO。
  */
 import type Database from 'better-sqlite3';
+import type { UsageRange, UsageTotals, UsageProjectRow, UsageModelRow, UsageSessionRow } from '@delta/shared';
+export type { UsageRange, UsageTotals, UsageProjectRow, UsageModelRow, UsageSessionRow } from '@delta/shared';
 
-export type UsageRange = 'today' | '7d' | '30d' | 'all';
 
 export interface UsageFilter {
   range?: UsageRange;
@@ -19,34 +20,6 @@ export interface UsageFilter {
 }
 
 /** 聚合行（SQL 结果直出，snake_case 对齐现有 API/CLI --json 约定） */
-export interface UsageTotals {
-  input_tokens: number;
-  output_tokens: number;
-  cost_usd: number;
-  /** usage 行数 = 轮次 */
-  turns: number;
-  /** COUNT(DISTINCT session_id) */
-  sessions: number;
-}
-
-export interface UsageProjectRow extends UsageTotals {
-  /** 孤儿 usage 行（session 已消失）归为 null */
-  project_id: string | null;
-  project_name: string;
-}
-
-export interface UsageModelRow extends UsageTotals {
-  /** 空 model（历史回填失败行）归入「未知」 */
-  model: string;
-}
-
-export interface UsageSessionRow extends UsageTotals {
-  session_id: string;
-  project_id: string;
-  title: string;
-  model: string;
-}
-
 export interface UsageReport {
   /** 回显实际生效范围（非法输入已归一化为 all） */
   range: UsageRange;
