@@ -7,31 +7,14 @@
  */
 import { createHash, randomUUID } from 'node:crypto';
 import type Database from 'better-sqlite3';
+import type { MemoryKind, MemoryStatus, MemoryItem } from '@delta/shared';
+export type { MemoryKind, MemoryStatus, MemoryItem } from '@delta/shared';
 
 export const MEMORY_QUOTA = 512;
 export const MEMORY_DECAY_HALF_LIFE_DAYS = 30;
 export const RECALL_THRESHOLD = 0.25;
 export const TRASH_RETENTION_DAYS = 30;
 
-export type MemoryKind = 'preference' | 'fact' | 'decision' | 'pitfall' | 'workflow';
-export type MemoryStatus = 'confirmed' | 'pending';
-
-export interface MemoryItem {
-  id: string;
-  scope: string;
-  kind: MemoryKind | string;
-  content: string;
-  keywords: string;
-  importance: number;
-  confidence: number;
-  access_count: number;
-  last_access_at: number | null;
-  source: string | null;
-  status: MemoryStatus;
-  superseded_by: string | null;
-  created_at: number;
-  deleted_at: number | null;
-}
 
 export interface SaveInput {
   scope: string;

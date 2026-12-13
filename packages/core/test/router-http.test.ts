@@ -280,10 +280,11 @@ describe('既有端点护栏', () => {
     const denied = await api('PATCH', `/api/sessions/${routerId}/permission`, { mode: 'yolo' });
     expect(denied.status).toBe(400);
     expect((await api('GET', `/api/sessions/${routerId}/permission`)).json.mode).toBe('plan');
-    // 普通会话不受影响（yolo 需带 confirmed=true 二次确认标志）
+    // 普通会话不受影响（yolo 需先经 POST yolo-confirm 登记，P2-7）
     const s = svc.createSession(projectId, {});
     expect((await api('PATCH', `/api/sessions/${s.id}/permission`, { mode: 'yolo' })).status).toBe(400);
-    expect((await api('PATCH', `/api/sessions/${s.id}/permission`, { mode: 'yolo', confirmed: true })).status).toBe(200);
+    expect((await api('POST', `/api/sessions/${s.id}/yolo-confirm`)).status).toBe(200);
+    expect((await api('PATCH', `/api/sessions/${s.id}/permission`, { mode: 'yolo' })).status).toBe(200);
   });
 });
 

@@ -1,40 +1,12 @@
 import Database from 'better-sqlite3';
 import * as path from 'node:path';
 import * as fs from 'node:fs';
-import type { ChatMessage } from '@delta/shared';
+import type { ChatMessage, SessionRow, ProjectRow, TrashItem } from '@delta/shared';
+export type { SessionRow, ProjectRow, TrashItem } from '@delta/shared';
 import { migrate } from './migrations.js';
 
 /** 架构收口 T2：sessions.kind 枚举（列表过滤用；kind 本身不可变，见裁决 Q1） */
 export type SessionKind = 'chat' | 'router' | 'worker';
-
-export interface SessionRow {
-  id: string;
-  project_id: string;
-  title: string;
-  mode: string;
-  model: string;
-  status: string;
-  created_at: string;
-  updated_at: string;
-  /** F-37（v4）：worktree 绑定路径；NULL = 主工作区 */
-  worktree_path: string | null;
-  /** F-37（v4）：切入 worktree 时的分支（恢复校验/展示用） */
-  worktree_branch: string | null;
-  /** F-39（v5）：绑定专家 name；NULL = 无专家 */
-  expert: string | null;
-  /** F-39（v5）：'agent' | 'team'；NULL = 无专家 */
-  expert_type: string | null;
-  /** F-55（v6）：外部会话 resume 令牌（CLI 侧 session id）；NULL = 非外部会话或尚未建立 */
-  external_id: string | null;
-  /** F-55（v6）：外部 agent 虚拟 id（cli:* / acp:*）；与 external_id 成对写入 */
-  external_agent: string | null;
-  /** F-58（v7）：会话种类 'chat' | 'router' | 'worker'；历史行为 'chat' */
-  kind: string;
-  /** F-58（v7）：仅 UI 标签（任务台展示），不进 prompt、不参与任何引擎分支 */
-  role_label: string | null;
-  /** F-58（v7）：worker 会话反查所属任务（worker_tasks.id）；router/chat 会话为 NULL */
-  task_id: string | null;
-}
 
 /** 会话列清单：4 处 SELECT 共用一份，避免加列时漏改（F-39 §6.5） */
 const SESSION_COLUMNS = [
@@ -58,23 +30,6 @@ const SESSION_COLUMNS = [
 ] as const;
 
 const sessionColumns = (prefix = ''): string => SESSION_COLUMNS.map((c) => `${prefix}${c}`).join(', ');
-
-export interface ProjectRow {
-  id: string;
-  name: string;
-  root_path: string;
-  created_at: string;
-  session_count: number;
-}
-
-export interface TrashItem {
-  kind: 'project' | 'session';
-  id: string;
-  name: string;
-  deleted_at: string;
-  /** session 项携带所属项目（恢复前校验项目存活） */
-  project_id?: string;
-}
 
 /**
  * SQLite persistence (better-sqlite3, WAL mode).
@@ -194,6 +149,29 @@ export class SessionStore {
         row.expertType ?? null,
       );
     return this.getSession(row.id)!;
+  }
+
+  /**
+   * P2-7：yolo 二次确认持久化。仅由服务端可信通道（POST /api/sessions/:id/yolo-confirm）
+   * 写入服务端生成的时间戳；不再信任客户端请求体里的 confirmed 标记。
+   * 切离 yolo（含切回 default/plan）即清除——重新进入需再次确认；
+   * 进程重启确认状态保留（审计明确要求随会话持久化）。
+   */
+  confirmYolo(id: string): string {
+    const at = new Date().toISOString();
+    this.db.prepare('UPDATE sessions SET yolo_confirmed_at = ? WHERE id = ?').run(at, id);
+    return at;
+  }
+
+  clearYoloConfirmed(id: string): void {
+    this.db.prepare('UPDATE sessions SET yolo_confirmed_at = NULL WHERE id = ?').run(id);
+  }
+
+  yoloConfirmedAt(id: string): string | null {
+    const row = this.db.prepare('SELECT yolo_confirmed_at FROM sessions WHERE id = ?').get(id) as
+      | { yolo_confirmed_at: string | null }
+      | undefined;
+    return row?.yolo_confirmed_at ?? null;
   }
 
   getSession(id: string): SessionRow | undefined {

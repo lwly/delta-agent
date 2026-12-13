@@ -2,7 +2,7 @@
 // 设置页·记忆面板（F-06a 内容区）：L2 动态记忆管理 —— 全部/待确认/回收站三个 tab + 召回预览
 // 从 MemoryModal 抽取主体内容，弹窗壳保留在 MemoryModal.vue 中复用
 import { computed, onMounted, ref, watch } from 'vue';
-import { api, type MemoryItem } from '../../api/client';
+import { api, type MemoryItem, type MemoryRecallHit } from '../../api/client';
 
 interface MemoryRow extends MemoryItem {
   editing?: boolean;
@@ -20,7 +20,7 @@ const selectedIds = ref<string[]>([]);
 const batchBusy = ref(false);
 
 const previewQuery = ref('');
-const previewHits = ref<MemoryItem[]>([]);
+const previewHits = ref<MemoryRecallHit[]>([]);
 
 /** 记忆类型枚举：value 为后端存储值，label 为界面中文显示名 */
 const KINDS = [

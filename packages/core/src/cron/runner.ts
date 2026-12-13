@@ -6,25 +6,24 @@
  *  - 执行器经 CronExecutor 注入（core 不感知 CLI / 进程细节；测试用伪造执行器）；
  *    CLI 提供默认实现：spawn `delta run -p <prompt> --json` 子进程（见 cli/cron-executor.ts）；
  *  - 串行执行：同一时刻最多一个任务在跑，避免并发任务互相争抢预算/模型；
- *  - 运行锁 check-and-set（多实例不双跑）：执行前 acquireCronLock()（写锁 → 原子
- *    rename → 重读文件 → 校验锁 token 归属），失败即跳过本轮；残留锁超过
+ *  - 运行锁原子 CAS（多实例不双跑，P1 整改）：执行前 acquireCronLock()——单条
+ *    UPDATE … WHERE 守卫由 SQLite 串行化，失败即跳过本轮；残留锁超过
  *    STALE_RUNNING_MS 视为上次进程崩溃，覆盖抢锁后照常执行；
  *  - 单任务失败不中断其余任务；坏表达式任务记录 error 运行记录但不改 enabled；
- *  - 执行结束后**重新 loadCronJobs()**，把本轮 CronRunRecord 合并进最新对象再落盘
- *    （避免 last-writer-wins 覆盖另一进程的锁或运行记录；执行期间用户手工改文件
- *    的其它字段不会被本轮覆盖，口径从「全程同一份内存对象」收紧为「逐项合并」）。
+ *  - 执行收尾走 finalizeCronRun() 单事务落库（清锁 + 运行记录 + 推进 nextRunAt），
+ *    只触目标列——并发 PATCH / 其它进程的运行记录不再被覆盖（P1 审计整改）。
  */
 import { nextRun } from './parse.js';
 import {
-  MAX_RUN_HISTORY,
   STALE_RUNNING_MS,
   acquireCronLock,
+  advanceCronSchedule,
+  finalizeCronRun,
   formatCronLockToken,
   isInValidWindow,
   loadCronJobs,
   parseCronLockTime,
   releaseCronLock,
-  saveCronJobs,
   type CronJob,
   type CronProjectRootRef,
   type CronRunRecord,
@@ -93,19 +92,8 @@ export async function runDueCronJobs(opts: RunDueOptions): Promise<RunDueResult>
   for (const w of warnings) log(`⚠ ${w.message}`);
   if (corrupt) return { ran: [], skipped: 0 };
 
-  // 合并落盘：重读最新文件 → 只改目标任务的目标字段 → 原子写回。
-  // 防止本轮结果覆盖执行期间另一进程写入的锁或运行记录（多实例安全的关键一环）。
-  const mergeAndSave = (jobId: string, mutate: (fresh: CronJob) => void): boolean => {
-    const fresh = loadCronJobs(opts.homeDir);
-    if (fresh.corrupt) return false;
-    const target = fresh.jobs.find((j) => j.id === jobId);
-    if (!target) return false; // 任务已被其它进程/用户删除：放弃落盘
-    mutate(target);
-    saveCronJobs(fresh.jobs, opts.homeDir);
-    return true;
-  };
-
-  // 崩溃残留锁清理：runningSince（token 或旧版 ISO 串）超过 STALE_RUNNING_MS 的任务解除锁定
+  // 崩溃残留锁检测：runningSince 超过 STALE_RUNNING_MS 的任务在抢锁时允许覆盖
+  // （原子 CAS 在 acquireCronLock 内完成覆盖，这里做日志提示 + 内存态放行）
   for (const job of jobs) {
     const lockedAt = job.runningSince ? parseCronLockTime(job.runningSince) : undefined;
     if (lockedAt !== undefined && now.getTime() - lockedAt > STALE_RUNNING_MS) {
@@ -130,11 +118,7 @@ export async function runDueCronJobs(opts: RunDueOptions): Promise<RunDueResult>
     // ① F-22b 有效期窗口检查：以计划时刻 dueAt 判定；手动补跑（onlyJobId）不受限。
     //    窗口外 → 静默跳过（不执行、不写运行记录），从 dueAt 推进 nextRunAt 保持 cron 相位。
     if (!opts.onlyJobId && !isInValidWindow(job, dueAt)) {
-      const nextAt = nextRunSafe(job.cron, dueAt);
-      mergeAndSave(job.id, (fresh) => {
-        fresh.nextRunAt = nextAt;
-        fresh.updatedAt = now.toISOString();
-      });
+      advanceCronSchedule(job.id, nextRunSafe(job.cron, dueAt), opts.homeDir);
       log(`⏭ ${job.name} 在有效期窗口外，跳过本次调度`, { projectId: job.projectId });
       continue;
     }
@@ -157,12 +141,7 @@ export async function runDueCronJobs(opts: RunDueOptions): Promise<RunDueResult>
           error: `定时任务预算已耗尽（已用 $${q.usedCostUsd.toFixed(4)} / 上限 $${q.maxCostUsd.toFixed(2)}，超出 $${q.overage.toFixed(4)}）`,
           ...(job.projectId ? { projectId: job.projectId } : {}),
         };
-        mergeAndSave(job.id, (fresh) => {
-          fresh.lastRun = record;
-          fresh.runs = [...fresh.runs, record].slice(-MAX_RUN_HISTORY);
-          fresh.nextRunAt = nextRunSafe(job.cron, now);
-          fresh.updatedAt = now2.toISOString();
-        });
+        finalizeCronRun(job.id, null, record, nextRunSafe(job.cron, now), opts.homeDir);
         log(`⏭ ${job.name} 预算已耗尽，跳过本轮（cron 账本超限）`, { projectId: job.projectId });
         continue;
       }
@@ -199,18 +178,17 @@ export async function runDueCronJobs(opts: RunDueOptions): Promise<RunDueResult>
       // T6：运行记录携带任务项目归属（判据 3：项目作用域下 cron 运行行可见）
       ...(job.projectId ? { projectId: job.projectId } : {}),
     };
-    // 重读合并落盘：清锁（仅当仍归属本 token）+ 运行记录 + 调度推进一次完成，
-    // 避免覆盖执行期间另一进程写入的锁或记录；合并失败（文件损坏/任务被删）兜底释放锁
-    const merged = mergeAndSave(job.id, (fresh) => {
-      if (fresh.runningSince === lockToken) delete fresh.runningSince;
-      fresh.lastRun = record;
-      fresh.runs = [...fresh.runs, record].slice(-MAX_RUN_HISTORY);
+    // 单事务收尾落库：清锁（仅当仍归属本 token）+ 运行记录 + 调度推进一次完成。
+    // 只触目标列，并发 PATCH / 其它进程写入不再被覆盖（P1 整改）；
+    // 任务被删时兜底释放锁（行已删属无操作，保留语义对齐）
+    const merged = finalizeCronRun(
+      job.id,
+      lockToken,
+      record,
       // 手动强制执行（onlyJobId）不推进调度时刻；到期执行推进到下一次
-      if (!opts.onlyJobId) {
-        fresh.nextRunAt = nextRunSafe(job.cron, now);
-      }
-      fresh.updatedAt = finishedAt.toISOString();
-    });
+      opts.onlyJobId ? undefined : nextRunSafe(job.cron, now),
+      opts.homeDir,
+    );
     if (!merged) releaseCronLock(job.id, lockToken, opts.homeDir);
     // T7：本轮成本计入 cron 账本（上限取 job.maxCostUsd；0/缺省 = 不限额，record 仍累计供台账）
     opts.quota?.record('cron', job.id, result.costUsd ?? 0, job.maxCostUsd ?? 0);

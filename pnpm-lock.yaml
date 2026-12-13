@@ -212,6 +212,9 @@ importers:
 
   packages/web:
     dependencies:
+      '@delta/shared':
+        specifier: workspace:*
+        version: link:../shared
       '@xterm/addon-fit':
         specifier: ^0.11.0
         version: 0.11.0

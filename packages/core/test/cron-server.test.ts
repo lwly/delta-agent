@@ -332,11 +332,8 @@ describe('架构收口 T6：/api/cron project_id 后端过滤与校验', () => {
   });
 
   it('旧文件任务（无 projectId）经 cwd 回填后 GET 归属正确；PATCH null 清除', async () => {
-    // 直接写旧格式文件（无 projectId 键）
+    // POST 不带 project_id = 库中无归属（等同旧文件任务；SQLite 语义下无需再改文件模拟）
     await call('POST', '/api/cron', { name: 'legacy', cron: '30 8 * * *', prompt: 'p', cwd: '/tmp/t6-proj-b/sub' });
-    const raw = JSON.parse(await fs.readFile(path.join(homeT6, '.delta', 'cron.json'), 'utf8')) as { jobs: Array<Record<string, unknown>> };
-    delete raw.jobs[0]!.projectId;
-    await fs.writeFile(path.join(homeT6, '.delta', 'cron.json'), JSON.stringify(raw, null, 2), 'utf8');
 
     const scoped = await call('GET', `/api/cron?project_id=${pidB}`);
     const scopedJobs = scoped.json.jobs as Array<{ name: string; project_id?: string }>;
@@ -344,14 +341,12 @@ describe('架构收口 T6：/api/cron project_id 后端过滤与校验', () => {
     expect(scopedJobs[0]!.name).toBe('legacy');
     expect(scopedJobs[0]!.project_id).toBe(pidB); // cwd 回填生效
 
-    // PATCH null = 清除恢复全局任务：磁盘上的 projectId 被移除。
+    // PATCH null = 清除恢复全局任务：库里的 projectId 被移除（不带 roots 直读 store 即持久化真相）。
     // 注意（回填语义）：cwd 仍落在项目根内时，下一次 GET 会重新惰性回填归属——
     // 如需彻底脱离项目归属，应同时把 cwd 改出项目根（T6 遗留确认项）
     const patched = await call('PATCH', '/api/cron/legacy', { project_id: null });
     expect(patched.status).toBe(200);
-    const diskAfter = JSON.parse(await fs.readFile(path.join(homeT6, '.delta', 'cron.json'), 'utf8')) as {
-      jobs: Array<Record<string, unknown>>;
-    };
-    expect(diskAfter.jobs[0]!.projectId).toBeUndefined();
+    const diskJob = loadCronJobs(homeT6).jobs.find((j) => j.name === 'legacy');
+    expect(diskJob!.projectId).toBeUndefined();
   });
 });

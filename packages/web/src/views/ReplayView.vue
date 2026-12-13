@@ -95,7 +95,7 @@ function timelineStepIndex(s: RunStep): number {
   if (!timeline.value) return -1;
   let n = -1;
   for (let i = 0; i <= timeline.value.steps.indexOf(s); i++) {
-    if (timeline.value.steps[i]!.name !== undefined) n += 1;
+    if (timeline.value.steps[i]!.type === 'tool_call') n += 1;
   }
   return n;
 }

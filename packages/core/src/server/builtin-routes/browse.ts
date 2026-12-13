@@ -22,9 +22,9 @@ export function appendBrowseBuiltinRoutes(routeTable: RouteDef[], ctx: BuiltinHt
         auth: 'token',
         permission: method === 'POST' ? 'write' : 'read',
         description: `F-38 ${family} browse/${action}`,
-        handler: async ({ req, res, url, params }) => {
+        handler: async ({ req, res, url, params, readBody }) => {
           const parts = ['api', family, params.id!, 'browse', action];
-          const out = await handleBrowseRoute({ method, parts, url, req, service, browseDeps });
+          const out = await handleBrowseRoute({ method, parts, url, req, service, browseDeps, readBody });
           if (!out) return err(res, 404, 'not found');
           return json(res, out.status, out.body);
         },

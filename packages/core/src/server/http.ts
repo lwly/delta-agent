@@ -25,13 +25,70 @@ import {
   setExternalAgentModel,
   resolveAgentModels,
 } from '../external/detect.js';
-import { tryServeStatic } from './static-host.js';
+import { tryServeStatic, prepareIndexHtmlWithAuth } from './static-host.js';
+
+/** 带 HTTP 状态码的业务错误：readBody 等入口校验失败时抛出，分发层按 status 写响应 */
+export class HttpError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'HttpError';
+  }
+}
+
+// ── P0 安全加固：Host / Origin 回环校验（防 CSRF + DNS 重绑定 + WS 劫持）──────
+//
+// 攻击模型（审计 P0-1）：恶意网页无需读响应即可向 127.0.0.1:7902 发 simple-request
+// 写操作（CSRF）；配合 DNS 重绑定还能读响应。防御核心：
+//  - Host 必须是回环地址——重绑定场景浏览器发的是 attacker.com，直接 403；
+//  - Origin（若存在）必须回环——跨站表单/fetch 的 Origin 是攻击者域，直接 403；
+//  - 写操作强制 content-type: application/json——simple request 无法构造，必触发
+//    预检而本服务不应答 CORS，浏览器层面直接拦截（见 readBody）。
+// 非浏览器客户端（curl/node fetch/acp 等）不发 Origin，Host 恒为回环，不受影响。
+const LOOPBACK_HOSTNAMES = new Set(['localhost', '::1']);
+
+function hostnameOfHostHeader(host: string): string {
+  const h = host.trim().toLowerCase();
+  if (h.startsWith('[')) {
+    const end = h.indexOf(']');
+    return end === -1 ? h : h.slice(1, end);
+  }
+  const idx = h.indexOf(':');
+  return idx === -1 ? h : h.slice(0, idx);
+}
+
+function isLoopbackHostname(hostname: string): boolean {
+  if (LOOPBACK_HOSTNAMES.has(hostname)) return true;
+  // 127.0.0.0/8 全段都是回环（RFC 1122），DNS 无法把该字面量伪装成攻击者域
+  if (/^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(hostname)) return true;
+  return false;
+}
+
+/** Host 头校验：缺失或非回环一律拒绝（HTTP/1.1 客户端恒发 Host，浏览器无法伪造） */
+export function isAllowedHostHeader(host: string | undefined): boolean {
+  if (!host) return false;
+  return isLoopbackHostname(hostnameOfHostHeader(host));
+}
+
+/** Origin 头校验：不存在（非浏览器客户端）放行；存在则必须回环域（'null' 拒绝——沙箱 iframe 可造） */
+export function isAllowedOriginHeader(origin: string | undefined): boolean {
+  if (origin === undefined) return true;
+  try {
+    const u = new URL(origin);
+    let h = u.hostname.toLowerCase();
+    if (h.startsWith('[') && h.endsWith(']')) h = h.slice(1, -1);
+    return isLoopbackHostname(h);
+  } catch {
+    return false;
+  }
+}
 
 export interface ServeOptions {
   service: SessionService;
   hub: SessionHub;
   port?: number;
-  host?: string;
   /** Vue 构建产物目录（存在则托管，SPA fallback index.html） */
   webDistDir?: string;
   /** 设置中心：Provider 管理（F-04a） */
@@ -99,13 +156,32 @@ export interface ServeOptions {
   externalModelsProbe?: typeof resolveAgentModels;
   /**
    * 本地 server 鉴权 token（桌面宿主用；CLI serve 缺省不鉴权保持现状）。
-   * 配置后所有请求（/api 与静态资源）必须携带 `x-delta-auth` 请求头
-   * 或 `?auth=` 查询参数，值恒等才放行，否则 401。
+   * 配置后所有请求（/api 与静态资源）必须携带 `x-delta-auth` 请求头、
+   * `?auth=` 查询参数或 `delta_auth` cookie（P3：HttpOnly; SameSite=Strict，
+   * 首次校验通过/index.html 响应下发），值恒等才放行，否则 401。
    * 恒定时间比较防时序侧信道。
    */
   authToken?: string;
   /** P6：loadPlugins 快照（GET /api/plugins；缺省返回空列表） */
   pluginsSnapshot?: import('../plugins/loader.js').LoadedPlugin[];
+  /**
+   * 请求体大小上限（字节，缺省 32MiB——需容纳 F-25 多图 base64 附件，单图 ≤4MB）。
+   * 超限拒绝 413（P0 审计整改：无上限时大请求可撑爆内存造成 DoS）。
+   */
+  maxBodyBytes?: number;
+}
+
+/** 鉴权 cookie 名（P3 审计整改：HttpOnly; SameSite=Strict，替代 URL query 携带 token） */
+const AUTH_COOKIE = 'delta_auth';
+
+/** 从请求 Cookie 头解析鉴权 token（无则空串） */
+function parseAuthCookie(req: http.IncomingMessage): string {
+  const raw = req.headers.cookie ?? '';
+  for (const part of raw.split(';')) {
+    const eq = part.indexOf('=');
+    if (eq > 0 && part.slice(0, eq).trim() === AUTH_COOKIE) return part.slice(eq + 1).trim();
+  }
+  return '';
 }
 
 /** authToken 恒定时间比较（防时序侧信道；长度差异直接拒绝） */
@@ -125,18 +201,55 @@ export function createWebServer(opts: ServeOptions): http.Server {
   };
   const err = (res: http.ServerResponse, code: number, message: string): void =>
     json(res, code, { error: message });
+  const maxBodyBytes = opts.maxBodyBytes ?? 32 * 1024 * 1024;
+  /**
+   * 读 JSON 请求体（P0 审计整改）：
+   *  - 大小上限 maxBodyBytes，超限 413；
+   *  - 非空 body 强制 content-type: application/json（写操作借此变为非 simple request，
+   *    跨站表单无法伪造——CSRF 防线的一环），否则 415；
+   *  - JSON 解析失败返回 400（原实现静默回落 {}，会把畸形请求当「空参数」继续执行）。
+   */
   const readBody = (req: http.IncomingMessage): Promise<Record<string, unknown>> =>
-    new Promise((resolve) => {
-      let raw = '';
-      req.on('data', (c: Buffer) => (raw += c.toString()));
+    new Promise((resolve, reject) => {
+      const chunks: Buffer[] = [];
+      let size = 0;
+      let done = false;
+      const fail = (e: HttpError): void => {
+        if (done) return;
+        done = true;
+        reject(e);
+      };
+      req.on('data', (c: Buffer) => {
+        if (done) return;
+        size += c.length;
+        if (size > maxBodyBytes) {
+          fail(new HttpError(413, `request body too large (limit ${maxBodyBytes} bytes)`));
+          req.resume(); // 排空剩余数据让 socket 可复用，不继续累积内存
+          return;
+        }
+        chunks.push(c);
+      });
       req.on('end', () => {
+        if (done) return;
+        done = true;
+        const raw = Buffer.concat(chunks).toString('utf8');
+        if (!raw) {
+          resolve({});
+          return;
+        }
+        const ct = String(req.headers['content-type'] ?? '').toLowerCase();
+        if (!ct.startsWith('application/json')) {
+          reject(new HttpError(415, 'content-type must be application/json'));
+          return;
+        }
         try {
-          const v = raw ? JSON.parse(raw) : {};
+          const v: unknown = JSON.parse(raw);
           resolve(typeof v === 'object' && v !== null ? (v as Record<string, unknown>) : {});
         } catch {
-          resolve({});
+          reject(new HttpError(400, 'invalid JSON body'));
         }
       });
+      req.on('error', () => fail(new HttpError(400, 'request body read error')));
     });
 
   /**
@@ -173,20 +286,46 @@ export function createWebServer(opts: ServeOptions): http.Server {
   // 启动断言（判据 2）：漏声明 auth 的路由在 createWebServer 构造期直接抛错
   assertRouteDecls(routeTable, 'http.ts route table');
 
+  // authToken 注入版 index.html（装配期一次性预制；无 token / 无产物时为 null）
+  const indexHtmlWithAuth = prepareIndexHtmlWithAuth(opts.webDistDir, opts.authToken);
+
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url ?? '/', `http://localhost`);
     const parts = url.pathname.split('/').filter(Boolean);
     const method = req.method ?? 'GET';
 
+    // P0 安全加固：Host/Origin 回环校验（静态资源也拦——index.html 注入了 token，
+    // DNS 重绑定场景绝不能被读到；校验失败一律 403，不区分路径）
+    if (!isAllowedHostHeader(req.headers.host)) {
+      err(res, 403, 'forbidden: host header must be loopback');
+      return;
+    }
+    if (!isAllowedOriginHeader(req.headers.origin as string | undefined)) {
+      err(res, 403, 'forbidden: origin not allowed');
+      return;
+    }
+
     // 鉴权（桌面宿主注入 authToken 时启用；CLI serve 不传保持无鉴权现状）。
     // 只拦 /api/*：静态资源无敏感数据且不带凭据（BrowserWindow 资产请求无法附带 query/header），
     // 敏感面（会话/项目/配置数据）全部在 /api 下。
     if (opts.authToken !== undefined && parts[0] === 'api') {
-      const got = req.headers['x-delta-auth'] ?? url.searchParams.get('auth') ?? '';
+      const cookieToken = parseAuthCookie(req);
+      const got = req.headers['x-delta-auth'] ?? url.searchParams.get('auth') ?? cookieToken;
       if (typeof got !== 'string' || !tokenMatches(opts.authToken, got)) {
         json(res, 401, { error: 'unauthorized' });
         return;
       }
+      // P3 审计整改：校验通过且客户端尚无有效 cookie 时下发（HttpOnly + SameSite=Strict），
+      // 后续 SSE/下载/WS 等无法自定义请求头的通道一律走 cookie，token 不再出现在 URL 中
+      if (!tokenMatches(opts.authToken, cookieToken)) {
+        res.setHeader('Set-Cookie', `${AUTH_COOKIE}=${opts.authToken}; HttpOnly; SameSite=Strict; Path=/`);
+      }
+    }
+
+    // index.html 是唯一的 HTML 入口：在此下发 cookie 保证 bootstrap 次序无关
+    // （SSE 可能在首个 fetch 响应落地前连接）
+    if (opts.authToken !== undefined && method === 'GET' && (url.pathname === '/' || url.pathname === '/index.html')) {
+      res.setHeader('Set-Cookie', `${AUTH_COOKIE}=${opts.authToken}; HttpOnly; SameSite=Strict; Path=/`);
     }
 
     try {
@@ -209,6 +348,7 @@ export function createWebServer(opts: ServeOptions): http.Server {
         parts,
         acceptEncoding: String(req.headers['accept-encoding'] ?? ''),
         res,
+        indexHtmlWithAuth,
       })) {
         return;
       }
@@ -216,6 +356,7 @@ export function createWebServer(opts: ServeOptions): http.Server {
       if (parts[0] === 'api') return err(res, 404, 'not found');
       return err(res, 404, 'not found (web dist not built; run packages/web build)');
     } catch (e) {
+      if (e instanceof HttpError) return err(res, e.status, e.message);
       return err(res, 500, (e as Error).message);
     }
   });
@@ -229,8 +370,14 @@ export function createWebServer(opts: ServeOptions): http.Server {
       socket.destroy();
       return;
     }
+    // P0 安全加固：WS 不受 CORS 约束，跨站 WebSocket 劫持只能靠 Host/Origin 校验拦截
+    if (!isAllowedHostHeader(req.headers.host) || !isAllowedOriginHeader(req.headers.origin as string | undefined)) {
+      socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+      socket.destroy();
+      return;
+    }
     if (opts.authToken !== undefined) {
-      const got = url.searchParams.get('auth') ?? '';
+      const got = url.searchParams.get('auth') ?? parseAuthCookie(req);
       if (typeof got !== 'string' || !tokenMatches(opts.authToken, got)) {
         socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
         socket.destroy();

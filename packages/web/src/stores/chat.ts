@@ -54,6 +54,8 @@ export const useChatStore = defineStore('chat', {
     paused: false,
     /** 会话级权限模式（plan 只读 / default 询问确认 / yolo 全部放行） */
     permissionMode: 'default' as 'plan' | 'default' | 'yolo',
+    /** P2-7：yolo 二次确认是否已登记（服务端持久化；已确认则再切 yolo 免弹框） */
+    yoloConfirmed: false,
     /** F-37：底栏 git 状态（项目名 / 分支 / worktree 绑定）；非 git 仓库为 null */
     gitState: null as SessionGitState | null,
     /** 待确认卡队列：同一轮可并发发出多个 confirm_request，全部按序渲染（后到不覆盖先到） */
@@ -134,7 +136,9 @@ export const useChatStore = defineStore('chat', {
       this.paused = meta.session.status === 'paused';
       // 会话级权限模式（失败保持默认，不阻塞会话打开）
       try {
-        this.permissionMode = (await api.getPermission(sessionId)).mode;
+        const perm = await api.getPermission(sessionId);
+        this.permissionMode = perm.mode;
+        this.yoloConfirmed = perm.yolo_confirmed === true;
       } catch {
         this.permissionMode = 'default';
       }
@@ -591,10 +595,23 @@ export const useChatStore = defineStore('chat', {
       }
     },
 
-    async setPermissionMode(mode: 'plan' | 'default' | 'yolo', opts?: { confirmed?: boolean }) {
+    /** P2-7：yolo 二次确认登记（专用可信通道；登记后该会话切 yolo 不再弹框，切离即失效） */
+    async confirmYolo(): Promise<boolean> {
       try {
-        await api.setPermission(this.sessionId, mode, opts?.confirmed === true);
+        await api.confirmYolo(this.sessionId);
+        this.yoloConfirmed = true;
+        return true;
+      } catch (e) {
+        this.notice(`✘ ${(e as Error).message}`);
+        return false;
+      }
+    },
+
+    async setPermissionMode(mode: 'plan' | 'default' | 'yolo') {
+      try {
+        await api.setPermission(this.sessionId, mode);
         this.permissionMode = mode;
+        if (mode !== 'yolo') this.yoloConfirmed = false;
         const label = mode === 'plan' ? '只读（写/执行类工具将被拒绝）'
           : mode === 'yolo' ? '全部放行（写文件、执行命令不再询问）'
           : '询问确认（写/执行操作前逐次确认）';
