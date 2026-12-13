@@ -91,6 +91,7 @@ pnpm smoke       # 冒烟；Web 界面改动另跑 pnpm smoke:web
 - 涉及 `packages/core/src/server/http.ts` 的改动，`pnpm smoke` / `pnpm smoke:web` 为硬门禁。
 - Web 单测需带 TMP 三件套（`TMP="$PWD/.tmp-vitest" TEMP=... TMPDIR=... pnpm --filter @delta/web test`）；首跑偶发 1 个 unhandled error + exit 1 是已知环境竞态，重跑即绿，不是回归，勿为此改代码。
 - 真实 spawn 子进程的用例沿用 `skipIf(win32)` 口径。
+- `@delta/core` 测试在 vitest `threads` pool 下偶发 SIGSEGV（worker 线程拆除时 v8 GC 回调 better-sqlite3 原生对象，`InvokeFirstPassWeakCallbacks` 栈）：属原生 teardown 竞态的基建隐患，非业务回归。验证门禁时如遇，可用 `npx vitest run --pool=forks`（packages/core 目录下）取绿并注明；根治（pool 选型 + 隔离性）待专门任务。
 
 ### 安全与隐私
 
